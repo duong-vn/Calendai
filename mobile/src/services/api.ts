@@ -1,6 +1,6 @@
-import { isRecord, parseEvent, parseProposal, type AuthStatus, type CalendarEvent, type MeetingProposal, type ModelOption } from '../types';
+import { isRecord, parseEvent, parseProposal, type AuthStatus, type CalendarEvent, type MeetingProposal } from '../types';
 import { authClient } from './auth';
-import { API_ORIGIN, ApiError, nativeFetch, readJson, type Fetcher } from './transport';
+import { API_ORIGIN, ApiError, readJson, type Fetcher } from './transport';
 
 export interface CalendarConflict {
   id: string;
@@ -119,13 +119,3 @@ export class MobileApi {
   }
 }
 export const mobileApi = new MobileApi();
-
-export async function fetchModels(signal?: AbortSignal): Promise<{ models: ModelOption[]; defaultModel: string }> {
-  const data = await readJson(await nativeFetch(`${API_ORIGIN}/api/models`, { signal }));
-  if (!isRecord(data) || !Array.isArray(data.models)) throw new Error('Không thể tải danh sách mô hình.');
-  const models = data.models.flatMap((model): ModelOption[] => isRecord(model) && typeof model.id === 'string' && typeof model.name === 'string' ? [{
-    id: model.id, name: model.name, provider: typeof model.provider === 'string' ? model.provider : '',
-    supportsTools: model.supportsTools === true, isFree: model.isFree === true,
-  }] : []);
-  return { models, defaultModel: typeof data.defaultModel === 'string' ? data.defaultModel : '' };
-}

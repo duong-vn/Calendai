@@ -217,9 +217,6 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
 
     let chatCallCount = 0;
     jest.mocked(expoFetch).mockImplementation(async (url) => {
-      if (url === `${API_ORIGIN}/api/models`) {
-        return jsonResponse({ models: [], defaultModel: '' });
-      }
       if (url === `${API_ORIGIN}/api/chat`) {
         chatCallCount += 1;
         if (chatCallCount === 1) {
@@ -380,9 +377,6 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     let signedInChatAttempt = 0;
 
     jest.mocked(expoFetch).mockImplementation(async (url, init) => {
-      if (url === `${API_ORIGIN}/api/models`) {
-        return jsonResponse({ models: [], defaultModel: '' });
-      }
       if (url === `${API_ORIGIN}/api/auth/mobile/exchange`) {
         return jsonResponse(signedInSession);
       }
@@ -523,9 +517,6 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     let refreshedAccessTokenTtlMs = 30_000;
 
     jest.mocked(expoFetch).mockImplementation(async (url, init) => {
-      if (url === `${API_ORIGIN}/api/models`) {
-        return jsonResponse({ models: [], defaultModel: '' });
-      }
       if (url === `${API_ORIGIN}/api/auth/mobile/exchange`) {
         return jsonResponse(activeSession(refreshedAccessTokenTtlMs));
       }

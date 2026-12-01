@@ -45,14 +45,6 @@ export interface AuthStatus {
   isConfigured: boolean;
 }
 
-export interface ModelOption {
-  id: string;
-  name: string;
-  provider: string;
-  supportsTools: boolean;
-  isFree: boolean;
-}
-
 export interface ChatSession {
   id: string;
   title: string;

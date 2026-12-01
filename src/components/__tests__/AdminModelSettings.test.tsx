@@ -200,4 +200,127 @@ describe('AdminModelSettings', () => {
     expect(screen.getByText(/Cập nhật lần cuối:/)).toHaveTextContent('Cập nhật lần cuối: —');
     expect(screen.getByText(/Cập nhật lần cuối:/)).not.toHaveTextContent('Invalid Date');
   });
+
+  it('fetches /api/models with cache no-store on mount and reload and surfaces new models immediately', async () => {
+    let modelsCall = 0;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/models') {
+        modelsCall += 1;
+        if (modelsCall === 1) {
+          return Response.json({
+            success: true,
+            defaultModel: 'openai/gpt-4o-mini',
+            models: [
+              { id: 'openai/gpt-4o-mini', name: 'GPT-4o Mini', provider: 'openai', supportsTools: true, isFree: false, description: '' },
+            ],
+          });
+        }
+        return Response.json({
+          success: true,
+          defaultModel: 'openai/gpt-4o-mini',
+          models: [
+            { id: 'openai/gpt-4o-mini', name: 'GPT-4o Mini', provider: 'openai', supportsTools: true, isFree: false, description: '' },
+            { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', provider: 'anthropic', supportsTools: true, isFree: false, description: '' },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <AdminModelSettings
+        initialPrimaryModel="openai/gpt-4o-mini"
+        initialFallbackModel={null}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Tải lại danh sách model' })).toBeEnabled();
+    });
+    expect(fetchMock).toHaveBeenCalledWith('/api/models', { cache: 'no-store' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Tải lại danh sách model' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option', { name: /Claude Sonnet 4 \(anthropic\/claude-sonnet-4\)/ })).toHaveLength(2);
+    });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/models', { cache: 'no-store' });
+  });
+
+  it('keeps a single empty fallback option on 503 and filters out any empty-id model items without React key warnings', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            success: false,
+            defaultModel: '',
+            total: 0,
+            models: [],
+            error: 'Không thể tải danh sách model từ nhà cung cấp AI.',
+          },
+          { status: 503 }
+        )
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          success: false,
+          defaultModel: '',
+          total: 1,
+          models: [{ id: '', name: '', provider: 'AI', description: '' }],
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      render(
+        <AdminModelSettings
+          initialPrimaryModel=""
+          initialFallbackModel={null}
+        />
+      );
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Không thể tải danh sách model từ nhà cung cấp AI.'
+      );
+      const fallbackSelect = screen.getByLabelText('Model dự phòng (Fallback)') as HTMLSelectElement;
+      expect(Array.from(fallbackSelect.options).filter((o) => o.value === '')).toHaveLength(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Tải lại danh sách model' }));
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Tải lại danh sách model' })).toBeEnabled();
+      });
+      expect(Array.from(fallbackSelect.options).filter((o) => o.value === '')).toHaveLength(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('displays Vietnamese permission alert when GET /api/models returns 403', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        Response.json(
+          { error: 'Bạn không có quyền truy cập danh sách model quản trị.', isAdmin: false },
+          { status: 403 }
+        )
+      )
+    );
+
+    render(
+      <AdminModelSettings
+        initialPrimaryModel="openai/gpt-4o-mini"
+        initialFallbackModel={null}
+      />
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Bạn không có quyền truy cập danh sách model quản trị.'
+    );
+  });
 });
