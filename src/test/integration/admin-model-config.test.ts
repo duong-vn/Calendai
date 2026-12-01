@@ -7,20 +7,37 @@ import { MockLanguageModelV1 } from 'ai/test';
 import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetChatRateLimit } from '@/lib/chat/rate-limit';
-import { encryptSession, SESSION_COOKIE_NAME } from '@/lib/auth/session';
+import { GOOGLE_OAUTH_MESSAGES } from '@/lib/auth/oauth-error';
+import { encryptSession, OAUTH_STATE_COOKIE_NAME, SESSION_COOKIE_NAME } from '@/lib/auth/session';
 import type { SessionData } from '@/lib/auth/types';
 
 const TEST_SECRET = 'test_session_secret_key_minimum_32_characters_long_12345';
 
 let activeCookieToken: string | undefined;
+const cookieJar = new Map<string, string>();
+const cookieSetMock = vi.fn((name: string, value: string) => {
+  cookieJar.set(name, value);
+  if (name === SESSION_COOKIE_NAME) {
+    activeCookieToken = value;
+  }
+});
+const cookieDeleteMock = vi.fn((name: string) => {
+  cookieJar.delete(name);
+  if (name === SESSION_COOKIE_NAME) {
+    activeCookieToken = undefined;
+  }
+});
 vi.mock('next/headers', () => ({
   cookies: async () => ({
-    get: (name: string) =>
-      name === SESSION_COOKIE_NAME && activeCookieToken
-        ? { value: activeCookieToken }
-        : undefined,
-    set: vi.fn(),
-    delete: vi.fn(),
+    get: (name: string) => {
+      if (name === SESSION_COOKIE_NAME && activeCookieToken !== undefined) {
+        return { value: activeCookieToken };
+      }
+      const value = cookieJar.get(name);
+      return value !== undefined ? { value } : undefined;
+    },
+    set: cookieSetMock,
+    delete: cookieDeleteMock,
   }),
 }));
 
@@ -92,6 +109,9 @@ describe('Admin model config & fallback integration', () => {
     vi.restoreAllMocks();
     resetChatRateLimit();
     activeCookieToken = undefined;
+    cookieJar.clear();
+    cookieSetMock.mockClear();
+    cookieDeleteMock.mockClear();
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'calendai-admin-test-'));
     configPath = path.join(tempDir, 'admin-config.json');
 
@@ -106,6 +126,9 @@ describe('Admin model config & fallback integration', () => {
 
   afterEach(async () => {
     activeCookieToken = undefined;
+    cookieJar.clear();
+    cookieSetMock.mockClear();
+    cookieDeleteMock.mockClear();
     vi.doUnmock('@/lib/ai/provider');
     vi.doUnmock('ai');
     try {
@@ -749,5 +772,126 @@ describe('Admin model config & fallback integration', () => {
     } finally {
       fs.rmSync(tmpFallbackFile, { force: true });
     }
+  });
+
+  it('rejects unverified Google accounts during web OAuth callback and blocks /admin and /api/admin/config access', async () => {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
+
+    const { GET: googleAuthCallback } = await import('@/app/api/auth/google/callback/route');
+    const { GET, POST } = await import('@/app/api/admin/config/route');
+    const { middleware } = await import('@/middleware');
+
+    const tokenGrant = {
+      access_token: 'google-access-token',
+      refresh_token: 'google-refresh-token',
+      expires_in: 3600,
+      token_type: 'Bearer',
+      scope: 'https://www.googleapis.com/auth/calendar.events',
+    };
+
+    for (const profile of [
+      { id: 'u-unverified-false', email: 'admin@example.com', name: 'Unverified Admin', verified_email: false },
+      { id: 'u-unverified-missing', email: 'admin@example.com', name: 'Missing Verified Admin' },
+    ]) {
+      activeCookieToken = undefined;
+      cookieJar.clear();
+      cookieSetMock.mockClear();
+      cookieJar.set(OAUTH_STATE_COOKIE_NAME, 'valid-state');
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn()
+          .mockResolvedValueOnce(Response.json(tokenGrant))
+          .mockResolvedValueOnce(Response.json(profile))
+      );
+
+      const callbackRes = await googleAuthCallback(
+        new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
+      );
+      expect(callbackRes.status).toBe(307);
+      const callbackUrl = new URL(callbackRes.headers.get('location')!);
+      expect(callbackUrl.pathname).toBe('/');
+      expect(callbackUrl.searchParams.get('auth_error')).toBe(GOOGLE_OAUTH_MESSAGES.profileInvalid);
+      expect(callbackUrl.searchParams.get('auth_success')).toBeNull();
+      expect(cookieSetMock).not.toHaveBeenCalled();
+      expect(activeCookieToken).toBeUndefined();
+
+      const mwRes = await middleware(
+        new NextRequest(
+          'https://calendai.tduong.online/admin',
+          activeCookieToken
+            ? { headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` } }
+            : undefined
+        )
+      );
+      expect(mwRes.status).toBe(403);
+
+      const apiGet = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
+      expect(apiGet.status).toBe(403);
+      expect(await apiGet.json()).toMatchObject({ isAdmin: false });
+
+      const apiPost = await POST(
+        new Request('https://calendai.tduong.online/api/admin/config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://calendai.tduong.online',
+            'Sec-Fetch-Site': 'same-origin',
+          },
+          body: JSON.stringify({ primaryModel: 'provider/hijack', fallbackModel: null }),
+        })
+      );
+      expect(apiPost.status).toBe(403);
+      expect(await apiPost.json()).toMatchObject({ isAdmin: false });
+      expect(fs.existsSync(configPath)).toBe(false);
+    }
+
+    // Verified admin email completes OAuth and passes /admin + GET /api/admin/config
+    activeCookieToken = undefined;
+    cookieJar.clear();
+    cookieSetMock.mockClear();
+    cookieJar.set(OAUTH_STATE_COOKIE_NAME, 'valid-state-ok');
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(Response.json(tokenGrant))
+        .mockResolvedValueOnce(
+          Response.json({
+            id: 'u-verified-admin',
+            email: 'admin@example.com',
+            name: 'Verified Admin',
+            verified_email: true,
+          })
+        )
+    );
+
+    const okCallbackRes = await googleAuthCallback(
+      new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state-ok')
+    );
+    expect(okCallbackRes.status).toBe(307);
+    const okCallbackUrl = new URL(okCallbackRes.headers.get('location')!);
+    expect(okCallbackUrl.pathname).toBe('/');
+    expect(okCallbackUrl.searchParams.get('auth_success')).toBe('true');
+    expect(okCallbackUrl.searchParams.get('auth_error')).toBeNull();
+    expect(cookieSetMock).toHaveBeenCalledWith(
+      SESSION_COOKIE_NAME,
+      expect.any(String),
+      expect.objectContaining({ httpOnly: true })
+    );
+    expect(activeCookieToken).toBeDefined();
+
+    const mwAllowed = await middleware(
+      new NextRequest('https://calendai.tduong.online/admin', {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+      })
+    );
+    expect(mwAllowed.status).toBe(200);
+
+    const apiAllowed = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
+    expect(apiAllowed.status).toBe(200);
+    expect(await apiAllowed.json()).toMatchObject({ isAdmin: true });
   });
 });

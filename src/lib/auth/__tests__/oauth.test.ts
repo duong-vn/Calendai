@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as googleAuthStart } from '@/app/api/auth/google/route';
 import { GET as googleAuthCallback } from '@/app/api/auth/google/callback/route';
-import { OAUTH_STATE_COOKIE_NAME } from '../session';
+import { OAUTH_STATE_COOKIE_NAME, SESSION_COOKIE_NAME } from '../session';
+import { GOOGLE_OAUTH_MESSAGES } from '../oauth-error';
 import {
   GOOGLE_OAUTH_SCOPES,
+  GoogleOAuthError,
   exchangeCodeForTokens,
   exchangeNativeCodeForTokens,
   generateOAuthState,
@@ -67,6 +69,7 @@ describe('Google OAuth Layer', () => {
       email: 'user@example.com',
       name: 'Nguyen Van Test',
       picture: 'https://example.com/avatar.png',
+      verified_email: true,
     };
 
     const mockFetch = vi.fn().mockImplementation((url: string) => {
@@ -96,8 +99,46 @@ describe('Google OAuth Layer', () => {
 
     expect(result.tokens.accessToken).toBe('mock-access-token');
     expect(result.tokens.refreshToken).toBe('mock-refresh-token');
-    expect(result.user.email).toBe('user@example.com');
-    expect(result.user.name).toBe('Nguyen Van Test');
+    expect(result.user).toEqual({
+      id: 'mock-user-123',
+      email: 'user@example.com',
+      name: 'Nguyen Van Test',
+      picture: 'https://example.com/avatar.png',
+    });
+  });
+
+  it.each([
+    {
+      label: 'verified_email: false',
+      profile: { id: 'unverified-1', email: 'admin@example.com', name: 'Unverified', verified_email: false },
+    },
+    {
+      label: 'omitted verified_email',
+      profile: { id: 'unverified-2', email: 'admin@example.com', name: 'Omitted' },
+    },
+    {
+      label: 'non-boolean verified_email',
+      profile: { id: 'unverified-3', email: 'admin@example.com', name: 'StringBool', verified_email: 'true' },
+    },
+  ])('rejects web OAuth profile with $label', async ({ profile }) => {
+    const mockFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        access_token: 'access-value',
+        refresh_token: 'refresh-value',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        scope: 'https://www.googleapis.com/auth/calendar.events',
+      }))
+      .mockResolvedValueOnce(Response.json(profile));
+    vi.stubGlobal('fetch', mockFetch);
+
+    const promise = exchangeCodeForTokens('code', 'http://localhost:3000/callback', 'client', 'secret');
+    await expect(promise).rejects.toBeInstanceOf(GoogleOAuthError);
+    await expect(promise).rejects.toMatchObject({
+      status: 401,
+      code: 'google_profile_invalid',
+      message: GOOGLE_OAUTH_MESSAGES.profileInvalid,
+    });
   });
 
   it.each([
@@ -160,11 +201,15 @@ describe('Google OAuth Layer', () => {
   });
 
   it('rejects unverified or malformed Google profiles and malformed grants', async () => {
+    const { verified_email: _omit, ...omittedProfile } = nativeProfile;
     const mockFetch = vi.fn()
       .mockResolvedValueOnce(Response.json(nativeGrant))
       .mockResolvedValueOnce(Response.json({ ...nativeProfile, verified_email: false }))
+      .mockResolvedValueOnce(Response.json(nativeGrant))
+      .mockResolvedValueOnce(Response.json(omittedProfile))
       .mockResolvedValueOnce(Response.json({ ...nativeGrant, expires_in: '3600' }));
     vi.stubGlobal('fetch', mockFetch);
+    await expect(exchangeNativeCodeForTokens('code', 'client', 'key')).rejects.toMatchObject({ code: 'google_profile_invalid' });
     await expect(exchangeNativeCodeForTokens('code', 'client', 'key')).rejects.toMatchObject({ code: 'google_profile_invalid' });
     await expect(exchangeNativeCodeForTokens('code', 'client', 'key')).rejects.toMatchObject({ status: 502 });
   });
@@ -371,5 +416,78 @@ describe('Web OAuth routes auth_error handling', () => {
       'Lỗi bảo mật CSRF: State không khớp hoặc đã hết hạn. Vui lòng thử lại.'
     );
     expect(cookieMocks.delete).not.toHaveBeenCalled();
+  });
+
+  it('rejects unverified Google profiles in GET /api/auth/google/callback without writing a session cookie and accepts verified_email: true', async () => {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+    vi.stubEnv('AI_API_KEY', 'test-ai-key');
+    vi.stubEnv('AI_MODEL', 'gpt-4o-mini');
+    vi.stubEnv('SESSION_SECRET', 'test-key-1234567890-abcdefghijklmnopqrstuvwxyz');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
+
+    const tokenGrant = {
+      access_token: 'access-value',
+      refresh_token: 'refresh-value',
+      expires_in: 3600,
+      token_type: 'Bearer',
+      scope: 'https://www.googleapis.com/auth/calendar.events',
+    };
+
+    for (const profile of [
+      { id: 'u-false', email: 'admin@company.com', name: 'Unverified', verified_email: false },
+      { id: 'u-omitted', email: 'admin@company.com', name: 'Omitted' },
+    ]) {
+      cookieMocks.get.mockImplementation((name: string) =>
+        name === OAUTH_STATE_COOKIE_NAME ? { value: 'valid-state' } : undefined
+      );
+      cookieMocks.set.mockClear();
+      cookieMocks.delete.mockClear();
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn()
+          .mockResolvedValueOnce(Response.json(tokenGrant))
+          .mockResolvedValueOnce(Response.json(profile))
+      );
+
+      const res = await googleAuthCallback(
+        new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
+      );
+      expect(res.status).toBe(307);
+      const location = res.headers.get('location')!;
+      const redirectUrl = new URL(location);
+      expect(location).not.toContain('%25');
+      expect(redirectUrl.pathname).toBe('/');
+      expect(redirectUrl.searchParams.get('auth_error')).toBe(GOOGLE_OAUTH_MESSAGES.profileInvalid);
+      expect(redirectUrl.searchParams.get('auth_success')).toBeNull();
+      expect(cookieMocks.delete).toHaveBeenCalledWith(OAUTH_STATE_COOKIE_NAME);
+      expect(cookieMocks.set).not.toHaveBeenCalled();
+    }
+
+    cookieMocks.get.mockImplementation((name: string) =>
+      name === OAUTH_STATE_COOKIE_NAME ? { value: 'valid-state' } : undefined
+    );
+    cookieMocks.set.mockClear();
+    cookieMocks.delete.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(Response.json(tokenGrant))
+        .mockResolvedValueOnce(
+          Response.json({ id: 'u-verified', email: 'admin@company.com', name: 'Verified', verified_email: true })
+        )
+    );
+
+    const okRes = await googleAuthCallback(
+      new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
+    );
+    expect(okRes.status).toBe(307);
+    const okUrl = new URL(okRes.headers.get('location')!);
+    expect(okUrl.pathname).toBe('/');
+    expect(okUrl.searchParams.get('auth_success')).toBe('true');
+    expect(okUrl.searchParams.get('auth_error')).toBeNull();
+    expect(cookieMocks.set).toHaveBeenCalledTimes(1);
+    expect(cookieMocks.set.mock.calls[0][0]).toBe(SESSION_COOKIE_NAME);
   });
 });
