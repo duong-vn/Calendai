@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GET as googleAuthStart } from '@/app/api/auth/google/route';
 import { GET as googleAuthCallback } from '@/app/api/auth/google/callback/route';
-import { OAUTH_STATE_COOKIE_NAME, SESSION_COOKIE_NAME } from '../session';
+import { OAUTH_STATE_COOKIE_NAME, SESSION_COOKIE_NAME, decryptSession } from '../session';
 import { GOOGLE_OAUTH_MESSAGES } from '../oauth-error';
 import {
   GOOGLE_OAUTH_SCOPES,
@@ -489,5 +489,10 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(okUrl.searchParams.get('auth_error')).toBeNull();
     expect(cookieMocks.set).toHaveBeenCalledTimes(1);
     expect(cookieMocks.set.mock.calls[0][0]).toBe(SESSION_COOKIE_NAME);
+    const issuedSession = await decryptSession(
+      cookieMocks.set.mock.calls[0][1],
+      'test-key-1234567890-abcdefghijklmnopqrstuvwxyz'
+    );
+    expect(issuedSession?.emailVerified).toBe(true);
   });
 });

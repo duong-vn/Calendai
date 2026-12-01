@@ -106,7 +106,13 @@ export async function getValidAccessToken(
     clientSecret,
     session.tokens.scope
   );
-  const updatedSession: SessionData = { ...session, tokens: refreshedTokens };
+  // Preserve verified-email provenance verbatim: token refresh does not re-verify
+  // Google userinfo and must never promote pre-fix web sessions lacking emailVerified.
+  const updatedSession: SessionData = {
+    ...session,
+    tokens: refreshedTokens,
+    ...(session.emailVerified === true ? { emailVerified: true } : {}),
+  };
   if (options.bestEffortCookiePersistence) {
     try {
       await setServerSession(updatedSession);

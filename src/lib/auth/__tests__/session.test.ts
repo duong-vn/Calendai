@@ -51,7 +51,29 @@ describe('Auth Session Layer (JWE with jose)', () => {
 
   it('keeps legacy web cookies compatible and rejects malformed runtime payloads', async () => {
     expect(await decryptSession(await customJwe(sampleSession), secretKey)).toEqual(sampleSession);
+    expect((await decryptSession(await customJwe(sampleSession), secretKey))?.emailVerified).toBeUndefined();
     expect(await decryptSession(await customJwe({ user: { id: 'forged' } }), secretKey)).toBeNull();
+  });
+
+  it('round-trips emailVerified provenance on web sessions without allowing mobile payloads', async () => {
+    const verified = await decryptSession(
+      await encryptSession({ ...sampleSession, emailVerified: true }, secretKey),
+      secretKey
+    );
+    expect(verified?.emailVerified).toBe(true);
+
+    const unverified = await decryptSession(
+      await encryptSession({ ...sampleSession, emailVerified: false }, secretKey),
+      secretKey
+    );
+    expect(unverified?.emailVerified).toBe(false);
+
+    expect(
+      await decryptSession(
+        await customJwe({ ...mobileSession(), emailVerified: true }, 'calendai:web', 'web-session'),
+        secretKey
+      )
+    ).toBeNull();
   });
 
   it('separates mobile purpose/audience from web sessions', async () => {

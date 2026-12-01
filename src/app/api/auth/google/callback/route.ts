@@ -50,6 +50,7 @@ export async function GET(request: Request) {
       user,
       tokens,
       createdAt: Date.now(),
+      emailVerified: true,
     });
 
     homeUrl.searchParams.set('auth_success', 'true');

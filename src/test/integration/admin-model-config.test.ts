@@ -8,8 +8,15 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetChatRateLimit } from '@/lib/chat/rate-limit';
 import { GOOGLE_OAUTH_MESSAGES } from '@/lib/auth/oauth-error';
-import { encryptSession, OAUTH_STATE_COOKIE_NAME, SESSION_COOKIE_NAME } from '@/lib/auth/session';
-import type { SessionData } from '@/lib/auth/types';
+import {
+  decryptSession,
+  encryptMobileSession,
+  encryptSession,
+  OAUTH_STATE_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  SESSION_EXPIRATION_SECONDS,
+} from '@/lib/auth/session';
+import type { MobileSessionData, SessionData } from '@/lib/auth/types';
 
 const TEST_SECRET = 'test_session_secret_key_minimum_32_characters_long_12345';
 
@@ -41,7 +48,11 @@ vi.mock('next/headers', () => ({
   }),
 }));
 
-function makeSession(email: string, id = 'user-1'): SessionData {
+function makeSession(
+  email: string,
+  id = 'user-1',
+  options: { emailVerified?: boolean } = { emailVerified: true }
+): SessionData {
   return {
     user: { id, email, name: 'Test User' },
     tokens: {
@@ -52,6 +63,7 @@ function makeSession(email: string, id = 'user-1'): SessionData {
       scope: 'https://www.googleapis.com/auth/calendar.events',
     },
     createdAt: Date.now(),
+    ...(options.emailVerified !== undefined ? { emailVerified: options.emailVerified } : {}),
   };
 }
 
@@ -893,5 +905,198 @@ describe('Admin model config & fallback integration', () => {
     const apiAllowed = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
     expect(apiAllowed.status).toBe(200);
     expect(await apiAllowed.json()).toMatchObject({ isAdmin: true });
+  });
+
+  it('blocks pre-fix web sessions lacking emailVerified provenance from /admin and /api/admin/config before and after token refresh while preserving nonprivileged web and verified mobile sessions', async () => {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+
+    const { GET: authStatusGet } = await import('@/app/api/auth/google/status/route');
+    const { GET, POST } = await import('@/app/api/admin/config/route');
+    const { getValidAccessToken } = await import('@/lib/auth/server-session');
+    const { middleware } = await import('@/middleware');
+
+    // 1. Pre-fix legacy web session (lacking emailVerified) with an admin email
+    const preFixSession: SessionData = {
+      ...makeSession('admin@example.com', 'u-legacy-admin', { emailVerified: undefined }),
+      tokens: {
+        accessToken: 'expired-legacy-access',
+        refreshToken: 'legacy-refresh-token',
+        expiresAt: Date.now() - 1000,
+        tokenType: 'Bearer',
+        scope: 'https://www.googleapis.com/auth/calendar.events',
+      },
+    };
+    activeCookieToken = await encryptSession(preFixSession, TEST_SECRET);
+
+    // Non-privileged session functionality remains intact (not logged out)
+    const statusRes = await authStatusGet(new Request('https://calendai.tduong.online/api/auth/google/status'));
+    expect(statusRes.status).toBe(200);
+    expect(await statusRes.json()).toMatchObject({
+      authenticated: true,
+      user: { email: 'admin@example.com' },
+    });
+
+    // Privileged admin access is denied prior to token refresh
+    expect(
+      (
+        await middleware(
+          new NextRequest('https://calendai.tduong.online/admin', {
+            headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+          })
+        )
+      ).status
+    ).toBe(403);
+    const legacyGet = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
+    expect(legacyGet.status).toBe(403);
+    expect(await legacyGet.json()).toMatchObject({ isAdmin: false });
+    const legacyPost = await POST(
+      new Request('https://calendai.tduong.online/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://calendai.tduong.online',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ primaryModel: 'provider/hijack', fallbackModel: null }),
+      })
+    );
+    expect(legacyPost.status).toBe(403);
+    expect(fs.existsSync(configPath)).toBe(false);
+
+    // Refreshing the legacy web session preserves access without promoting emailVerified
+    cookieSetMock.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        Response.json({
+          access_token: 'refreshed-legacy-token',
+          expires_in: 3600,
+          token_type: 'Bearer',
+          scope: 'https://www.googleapis.com/auth/calendar.events',
+        })
+      )
+    );
+    const refreshedLegacy = await getValidAccessToken(preFixSession);
+    expect(refreshedLegacy.accessToken).toBe('refreshed-legacy-token');
+    expect(refreshedLegacy.updatedSession?.emailVerified).toBeUndefined();
+    expect(cookieSetMock).toHaveBeenCalledOnce();
+    const decryptedLegacyAfterRefresh = await decryptSession(activeCookieToken!, TEST_SECRET);
+    expect(decryptedLegacyAfterRefresh?.emailVerified).toBeUndefined();
+
+    expect(
+      (
+        await middleware(
+          new NextRequest('https://calendai.tduong.online/admin', {
+            headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+          })
+        )
+      ).status
+    ).toBe(403);
+    const legacyAfterRefreshGet = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
+    expect(legacyAfterRefreshGet.status).toBe(403);
+    expect(await legacyAfterRefreshGet.json()).toMatchObject({ isAdmin: false });
+
+    // 2. Explicit emailVerified: false web session is also denied admin access
+    activeCookieToken = await encryptSession(
+      makeSession('admin@example.com', 'u-unverified-flag', { emailVerified: false }),
+      TEST_SECRET
+    );
+    expect(
+      (
+        await middleware(
+          new NextRequest('https://calendai.tduong.online/admin', {
+            headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect((await GET(new Request('https://calendai.tduong.online/api/admin/config'))).status).toBe(403);
+
+    // 3. Verified web session (emailVerified: true) retains admin access before and after refresh
+    const verifiedSession: SessionData = {
+      ...makeSession('admin@example.com', 'u-verified-admin', { emailVerified: true }),
+      tokens: {
+        accessToken: 'expired-verified-access',
+        refreshToken: 'verified-refresh-token',
+        expiresAt: Date.now() - 1000,
+        tokenType: 'Bearer',
+        scope: 'https://www.googleapis.com/auth/calendar.events',
+      },
+    };
+    activeCookieToken = await encryptSession(verifiedSession, TEST_SECRET);
+    expect(
+      (
+        await middleware(
+          new NextRequest('https://calendai.tduong.online/admin', {
+            headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+          })
+        )
+      ).status
+    ).toBe(200);
+    expect((await GET(new Request('https://calendai.tduong.online/api/admin/config'))).status).toBe(200);
+
+    cookieSetMock.mockClear();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(
+        Response.json({
+          access_token: 'refreshed-verified-token',
+          expires_in: 3600,
+          token_type: 'Bearer',
+          scope: 'https://www.googleapis.com/auth/calendar.events',
+        })
+      )
+    );
+    const refreshedVerified = await getValidAccessToken(verifiedSession);
+    expect(refreshedVerified.accessToken).toBe('refreshed-verified-token');
+    expect(refreshedVerified.updatedSession?.emailVerified).toBe(true);
+    expect((await decryptSession(activeCookieToken!, TEST_SECRET))?.emailVerified).toBe(true);
+    expect(
+      (
+        await middleware(
+          new NextRequest('https://calendai.tduong.online/admin', {
+            headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
+          })
+        )
+      ).status
+    ).toBe(200);
+    const verifiedAfterRefreshGet = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
+    expect(verifiedAfterRefreshGet.status).toBe(200);
+    expect(await verifiedAfterRefreshGet.json()).toMatchObject({ isAdmin: true });
+
+    // 4. Already-verified mobile sessions preserve admin semantics (including pre-fix mobile JWE without emailVerified)
+    activeCookieToken = undefined;
+    const now = Date.now();
+    const preFixMobile: MobileSessionData = {
+      kind: 'mobile',
+      createdAt: now,
+      expiresAt: now + SESSION_EXPIRATION_SECONDS * 1000,
+      user: { id: 'u-mobile-admin', email: 'admin@example.com', name: 'Mobile Admin' },
+      tokens: {
+        accessToken: 'mobile-access-token',
+        refreshToken: 'mobile-refresh-token',
+        expiresAt: now + 3600_000,
+        tokenType: 'Bearer',
+        scope: 'https://www.googleapis.com/auth/calendar.events',
+      },
+    };
+    const mobileRes = await GET(
+      new Request('https://calendai.tduong.online/api/admin/config', {
+        headers: { Authorization: `Bearer ${await encryptMobileSession(preFixMobile, TEST_SECRET)}` },
+      })
+    );
+    expect(mobileRes.status).toBe(200);
+    expect(await mobileRes.json()).toMatchObject({ isAdmin: true });
+
+    const unverifiedMobileRes = await GET(
+      new Request('https://calendai.tduong.online/api/admin/config', {
+        headers: {
+          Authorization: `Bearer ${await encryptMobileSession({ ...preFixMobile, emailVerified: false }, TEST_SECRET)}`,
+        },
+      })
+    );
+    expect(unverifiedMobileRes.status).toBe(403);
+    expect(await unverifiedMobileRes.json()).toMatchObject({ isAdmin: false });
   });
 });
