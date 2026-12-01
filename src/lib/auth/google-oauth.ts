@@ -78,16 +78,16 @@ async function requestGoogleTokens(body: URLSearchParams, previous?: { refreshTo
   };
 }
 
-async function fetchGoogleProfile(accessToken: string, requireVerifiedEmail: boolean): Promise<UserProfile> {
+async function fetchGoogleProfile(accessToken: string): Promise<UserProfile> {
   const response = await googleFetch('https://www.googleapis.com/oauth2/v2/userinfo', {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!response.ok) {
     throw new GoogleOAuthError(GOOGLE_OAUTH_MESSAGES.userinfoFailed, response.status === 401 ? 401 : 502);
   }
-  const parsed = UserProfileSchema.extend({ verified_email: z.boolean().optional() })
+  const parsed = UserProfileSchema.extend({ verified_email: z.literal(true) })
     .safeParse(await response.json().catch(() => null));
-  if (!parsed.success || (requireVerifiedEmail && parsed.data.verified_email !== true)) {
+  if (!parsed.success) {
     throw new GoogleOAuthError(GOOGLE_OAUTH_MESSAGES.profileInvalid, 401, 'google_profile_invalid');
   }
   return UserProfileSchema.parse(parsed.data);
@@ -114,7 +114,7 @@ export async function exchangeCodeForTokens(
     redirect_uri: redirectUri, grant_type: 'authorization_code',
   }));
   assertCalendarEventsScope(tokens.scope);
-  return { tokens, user: await fetchGoogleProfile(tokens.accessToken, false) };
+  return { tokens, user: await fetchGoogleProfile(tokens.accessToken) };
 }
 
 export async function exchangeNativeCodeForTokens(
@@ -132,7 +132,7 @@ export async function exchangeNativeCodeForTokens(
     throw new GoogleOAuthError(GOOGLE_OAUTH_MESSAGES.consentRequired, 401, 'google_consent_required');
   }
   assertCalendarEventsScope(tokens.scope);
-  return { tokens, user: await fetchGoogleProfile(tokens.accessToken, true) };
+  return { tokens, user: await fetchGoogleProfile(tokens.accessToken) };
 }
 
 export async function refreshGoogleAccessToken(

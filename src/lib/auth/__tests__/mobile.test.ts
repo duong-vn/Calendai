@@ -10,7 +10,14 @@ import { POST as calendarResolve } from '@/app/api/calendar/resolve/route';
 import { GET as calendarUpcoming } from '@/app/api/calendar/upcoming/route';
 import { AuthError, authErrorResponse, getServerSession, getValidAccessToken } from '../server-session';
 import { GoogleOAuthError } from '../google-oauth';
-import { decryptMobileSession, encryptMobileSession, encryptSession, SESSION_EXPIRATION_SECONDS } from '../session';
+import {
+  decryptMobileSession,
+  decryptSession,
+  encryptMobileSession,
+  encryptSession,
+  SESSION_COOKIE_NAME,
+  SESSION_EXPIRATION_SECONDS,
+} from '../session';
 import { EnvSchema } from '../../env';
 import type { MobileSessionData, SessionData } from '../types';
 
@@ -125,6 +132,29 @@ describe('Request-aware auth resolver', () => {
     expect(cookieMocks.set).toHaveBeenCalledOnce();
   });
 
+  it('preserves emailVerified provenance on web token refresh without promoting pre-fix cookies', async () => {
+    const mobile = sampleSession();
+    const legacyWeb: SessionData = {
+      user: mobile.user,
+      tokens: { ...mobile.tokens, expiresAt: Date.now() - 1000 },
+      createdAt: mobile.createdAt,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(googleGrant('renewed-legacy'))));
+    const legacyResult = await getValidAccessToken(legacyWeb);
+    expect(legacyResult.updatedSession?.emailVerified).toBeUndefined();
+    expect(cookieMocks.set).toHaveBeenCalledOnce();
+    expect(cookieMocks.set.mock.calls[0][0]).toBe(SESSION_COOKIE_NAME);
+    expect((await decryptSession(cookieMocks.set.mock.calls[0][1], key))?.emailVerified).toBeUndefined();
+
+    cookieMocks.set.mockClear();
+    const verifiedWeb: SessionData = { ...legacyWeb, emailVerified: true };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(googleGrant('renewed-verified'))));
+    const verifiedResult = await getValidAccessToken(verifiedWeb);
+    expect(verifiedResult.updatedSession?.emailVerified).toBe(true);
+    expect(cookieMocks.set).toHaveBeenCalledOnce();
+    expect((await decryptSession(cookieMocks.set.mock.calls[0][1], key))?.emailVerified).toBe(true);
+  });
+
   it('maps only known auth failures to sanitized no-store responses', async () => {
     const response = authErrorResponse(new AuthError());
     expect(response?.status).toBe(401);
@@ -144,7 +174,10 @@ describe('Native exchange endpoint', () => {
     const payload = await response.json();
     expect(Object.keys(payload).sort()).toEqual(['accessTokenExpiresAt', 'expiresAt', 'session', 'user']);
     expect(payload.expiresAt - payload.accessTokenExpiresAt).toBeGreaterThan(28 * 86400000);
-    expect((await decryptMobileSession(payload.session, key))?.user.id).toBe('google-user');
+    const decrypted = await decryptMobileSession(payload.session, key);
+    expect(decrypted?.user.id).toBe('google-user');
+    expect(decrypted?.emailVerified).toBe(true);
+    expect((payload.user as Record<string, unknown>).emailVerified).toBeUndefined();
     expect(JSON.stringify(payload)).not.toContain('google-refresh');
     expect(JSON.stringify(payload)).not.toContain('google-access');
     expect(cookieMocks.set).not.toHaveBeenCalled();

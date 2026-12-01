@@ -24,11 +24,30 @@ export function isAdminEmail(
 }
 
 /**
- * Checks whether the current authenticated session belongs to an admin user.
+ * Checks whether an authenticated session carries verified-email provenance.
+ * - Web sessions must explicitly carry `emailVerified === true` so pre-fix web
+ *   cookies issued before `verified_email` enforcement cannot access admin routes.
+ * - Mobile sessions (`kind === 'mobile'`) have always enforced `verified_email === true`
+ *   during native exchange, so existing mobile sessions remain verified unless
+ *   explicitly marked `emailVerified: false`.
+ */
+export function hasVerifiedEmailProvenance(session: SessionData | null): boolean {
+  if (!session) return false;
+  if (session.emailVerified === true) return true;
+  return session.kind === 'mobile' && session.emailVerified !== false;
+}
+
+/**
+ * Checks whether the current authenticated session belongs to an admin user
+ * with verified-email provenance.
  */
 export function isAdminSession(
   session: SessionData | null,
   rawAdminEmails = process.env.ADMIN_EMAILS
 ): boolean {
-  return Boolean(session && isAdminEmail(session.user?.email, rawAdminEmails));
+  return Boolean(
+    session &&
+      hasVerifiedEmailProvenance(session) &&
+      isAdminEmail(session.user?.email, rawAdminEmails)
+  );
 }

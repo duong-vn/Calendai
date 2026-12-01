@@ -14,8 +14,12 @@ export async function POST(request: Request) {
     const { tokens, user } = await exchangeNativeCodeForTokens(code, env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET);
     const createdAt = Date.now();
     const session = MobileSessionDataSchema.parse({
-      kind: 'mobile', user, tokens, createdAt,
+      kind: 'mobile',
+      user,
+      tokens,
+      createdAt,
       expiresAt: createdAt + SESSION_EXPIRATION_SECONDS * 1000,
+      emailVerified: true,
     });
     return await mobileSessionResponse(session);
   } catch (error) {

@@ -19,6 +19,7 @@ export const SessionDataSchema = z.object({
   user: UserProfileSchema,
   tokens: GoogleTokensSchema,
   createdAt: z.number().int().positive().safe(),
+  emailVerified: z.boolean().optional(),
   kind: z.literal('mobile').optional(),
   expiresAt: z.number().int().positive().safe().optional(),
 });
