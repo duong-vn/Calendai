@@ -31,7 +31,7 @@ SDK gọi `offlineAccess: true`, `forceCodeForRefreshToken: true` và yêu cầu
 - `POST /api/auth/mobile/refresh`, `Authorization: Bearer <session>` → cùng response; giữ thời hạn tuyệt đối `expiresAt`, không đổi tài khoản.
 - Expiry là epoch milliseconds (client cũng đọc ISO). `user.id` là Google subject ổn định do backend xác minh.
 - `GET /api/auth/google/status`, `POST /api/chat`, `GET /api/calendar/upcoming`, `POST /api/calendar/confirm` chấp nhận Bearer; Bearer sai/hết hạn không được fallback sang cookie/anonymous/mock.
-- `GET /api/models` cung cấp `{ models, defaultModel }`; không hardcode model trong client.
+- Model AI do backend quản lý tập trung tại `/admin`; client mobile không gọi `GET /api/models` và không hardcode hay gửi `model` trong `POST /api/chat`.
 - Chat dùng **AI SDK v4 data-stream protocol**, không nâng một phía và không tự parse stream. `maxSteps: 5`; hỗ trợ tool `proposeMeeting`, `listUpcomingEvents` và abort.
 - Bản thảo chuẩn: `proposalId/summary/startDateTime/endDateTime/timeZone/attendees/createMeet/description`. Event: `id/summary/start/end/hangoutLink?/htmlLink?/conferenceStatus?`.
 - Confirm chỉ chạy sau khi bấm nút; client lưu chính xác payload trước request và đóng băng sau lần gửi đầu. Retry cùng `proposalId` + cùng payload; chỉnh sửa yêu cầu AI tạo bản thảo **mới**. Backend chịu trách nhiệm idempotency theo account + proposalId. Calendar success không đồng nghĩa link Meet đã sẵn sàng.

@@ -60,18 +60,27 @@ export function AdminModelSettings({
     setLoadingModels(true);
     setCatalogError('');
     try {
-      const res = await fetch('/api/models');
+      const res = await fetch('/api/models', { cache: 'no-store' });
       const data = (await res.json()) as {
         success?: boolean;
         models?: AIModelOption[];
         error?: string;
       };
-      if (!res.ok || !Array.isArray(data.models) || data.models.length === 0) {
-        setCatalogError('Không thể tải danh sách model từ nhà cung cấp AI.');
+      const validModels = Array.isArray(data.models)
+        ? data.models.filter(
+            (m): m is AIModelOption => Boolean(m && typeof m.id === 'string' && m.id.trim())
+          )
+        : [];
+      if (!res.ok || validModels.length === 0) {
+        setCatalogError(
+          typeof data.error === 'string' && data.error.trim()
+            ? data.error.trim()
+            : 'Không thể tải danh sách model từ nhà cung cấp AI.'
+        );
         setModels([]);
         return;
       }
-      setModels(data.models);
+      setModels(validModels);
       if (data.success === false) {
         setCatalogError(
           'Không lấy được toàn bộ danh mục từ nhà cung cấp AI; chỉ hiển thị model mặc định hiện tại.'

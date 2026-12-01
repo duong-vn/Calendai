@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getServerEnv, isGoogleConfigured } from '../env';
+import { DEVELOPMENT_SESSION_KEY, getServerEnv, getSessionEnv, isGoogleConfigured } from '../env';
 
 describe('Environment Config', () => {
   const originalEnv = process.env;
@@ -73,5 +73,37 @@ describe('Environment Config', () => {
 
     process.env.GOOGLE_CLIENT_SECRET = 'sec-123';
     expect(isGoogleConfigured()).toBe(true);
+  });
+
+  it('validates session-only config via getSessionEnv without requiring AI env vars', () => {
+    delete process.env.AI_API_KEY;
+    delete process.env.AI_MODEL;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_MODEL;
+    process.env.SESSION_SECRET = 'test_session_secret_key_minimum_32_characters_long_12345';
+
+    expect(getSessionEnv()).toEqual({
+      SESSION_SECRET: 'test_session_secret_key_minimum_32_characters_long_12345',
+    });
+
+    process.env.SESSION_SECRET = 'too-short';
+    expect(() => getSessionEnv()).toThrow('SESSION_SECRET phải có tối thiểu 32 ký tự');
+
+    process.env = { ...process.env, NODE_ENV: 'production', SESSION_SECRET: DEVELOPMENT_SESSION_KEY };
+    expect(() => getSessionEnv()).toThrow('SESSION_SECRET production phải là khóa ngẫu nhiên an toàn');
+
+    delete process.env.SESSION_SECRET;
+    expect(() => getSessionEnv()).toThrow('SESSION_SECRET production phải là khóa ngẫu nhiên an toàn');
+
+    process.env.SESSION_SECRET = 'a'.repeat(40);
+    expect(() => getSessionEnv()).toThrow('SESSION_SECRET production phải là khóa ngẫu nhiên an toàn');
+
+    process.env.SESSION_SECRET = 'prod-change_me-key-1234567890-abcdefghijklmnop';
+    expect(() => getSessionEnv()).toThrow('SESSION_SECRET production phải là khóa ngẫu nhiên an toàn');
+
+    process.env.SESSION_SECRET = 'prod-x8K2mQ9vL4pR7wZ1nB6cT3yH5jF0dS';
+    expect(getSessionEnv()).toEqual({
+      SESSION_SECRET: 'prod-x8K2mQ9vL4pR7wZ1nB6cT3yH5jF0dS',
+    });
   });
 });

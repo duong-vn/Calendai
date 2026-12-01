@@ -79,6 +79,27 @@ describe('Request-aware auth resolver', () => {
     expect(cookieMocks.get).not.toHaveBeenCalled();
   });
 
+  it('resolves valid web cookie and mobile Bearer sessions when AI env vars are missing while preserving denials', async () => {
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+
+    const { kind: _kind, expiresAt: _expiry, ...web } = sampleSession();
+    cookieMocks.get.mockReturnValue({ value: await encryptSession(web, key) });
+    expect(await getServerSession()).toEqual(web);
+
+    const mobile = sampleSession();
+    expect(await getServerSession(await bearerRequest('/api/models', mobile, 'GET'))).toEqual(mobile);
+
+    await expect(
+      getServerSession(new Request('https://app.example.com/api/models', { headers: { Authorization: 'Bearer invalid' } }))
+    ).rejects.toBeInstanceOf(AuthError);
+
+    cookieMocks.get.mockReturnValue({ value: 'tampered.cookie.token.data.here' });
+    expect(await getServerSession()).toBeNull();
+  });
+
   it('does not accept a web JWE as a Bearer credential', async () => {
     const web = await encryptSession({ ...sampleSession(), kind: undefined }, key);
     await expect(getServerSession(new Request('https://app.example.com/api', { headers: { Authorization: `Bearer ${web}` } }))).rejects.toBeInstanceOf(AuthError);
