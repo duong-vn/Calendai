@@ -2,19 +2,27 @@ import { NextResponse } from 'next/server';
 import { getAdminModelConfig, PROVIDER_CATALOG_TIMEOUT_MS } from '@/lib/ai/admin-config';
 import { formatModelOption, type AIModelOption } from '@/lib/ai/models';
 import { isAdminSession } from '@/lib/auth/admin';
-import { getServerSession } from '@/lib/auth/server-session';
+import { AuthError, getServerSession } from '@/lib/auth/server-session';
 import { getServerEnv } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
-async function resolveAdminSession(request: Request) {
+type AdminAuthResolution =
+  | { status: 'authorized' }
+  | { status: 'forbidden' }
+  | { status: 'error' };
+
+async function resolveAdminSession(request: Request): Promise<AdminAuthResolution> {
   try {
     const session = await getServerSession(request);
-    return isAdminSession(session) ? session : null;
-  } catch {
-    return null;
+    return isAdminSession(session) ? { status: 'authorized' } : { status: 'forbidden' };
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'error' };
   }
 }
 
@@ -23,11 +31,17 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function GET(request: Request) {
-  const adminSession = await resolveAdminSession(request);
-  if (!adminSession) {
+  const auth = await resolveAdminSession(request);
+  if (auth.status === 'forbidden') {
     return NextResponse.json(
       { error: 'Bạn không có quyền truy cập danh sách model quản trị.', isAdmin: false },
       { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (auth.status === 'error') {
+    return NextResponse.json(
+      { error: 'Không thể xác thực phiên quản trị do lỗi cấu hình máy chủ.' },
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
 

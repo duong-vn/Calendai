@@ -15,6 +15,27 @@ export const SessionKeySchema = z.string().min(32, 'SESSION_SECRET phải có t�
   'SESSION_SECRET production phải là khóa ngẫu nhiên an toàn, không dùng khóa mẫu hoặc development'
 );
 
+export const SessionEnvSchema = z.object({
+  SESSION_SECRET: SessionKeySchema.default(DEVELOPMENT_SESSION_KEY),
+});
+
+export type SessionEnvConfig = z.infer<typeof SessionEnvSchema>;
+
+export function getSessionEnv(): SessionEnvConfig {
+  const parsed = SessionEnvSchema.safeParse({
+    SESSION_SECRET: getSessionSecret(),
+  });
+
+  if (!parsed.success) {
+    const errorMessages = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join(', ');
+    throw new Error(`Cấu hình phiên đăng nhập không hợp lệ: ${errorMessages}`);
+  }
+
+  return parsed.data;
+}
+
 export const EnvSchema = z.object({
   SESSION_SECRET: SessionKeySchema.default(DEVELOPMENT_SESSION_KEY),
   AI_API_KEY: z.string().min(1, 'AI_API_KEY không được để trống'),
