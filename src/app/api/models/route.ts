@@ -1,26 +1,55 @@
 import { NextResponse } from 'next/server';
-import { getAdminModelConfig } from '@/lib/ai/admin-config';
-import { getServerEnv } from '@/lib/env';
+import { getAdminModelConfig, PROVIDER_CATALOG_TIMEOUT_MS } from '@/lib/ai/admin-config';
 import { formatModelOption, type AIModelOption } from '@/lib/ai/models';
+import { isAdminSession } from '@/lib/auth/admin';
+import { AuthError, getServerSession } from '@/lib/auth/server-session';
+import { getServerEnv } from '@/lib/env';
 
 export const dynamic = 'force-dynamic';
 
-interface RawAIModel {
-  id: string;
-  name?: string;
-  description?: string;
-  context_length?: number;
-  pricing?: {
-    prompt?: string;
-    completion?: string;
-  };
-  supported_parameters?: string[];
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
+type AdminAuthResolution =
+  | { status: 'authorized' }
+  | { status: 'forbidden' }
+  | { status: 'error' };
+
+async function resolveAdminSession(request: Request): Promise<AdminAuthResolution> {
+  try {
+    const session = await getServerSession(request);
+    return isAdminSession(session) ? { status: 'authorized' } : { status: 'forbidden' };
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'error' };
+  }
 }
 
-export async function GET() {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export async function GET(request: Request) {
+  const auth = await resolveAdminSession(request);
+  if (auth.status === 'forbidden') {
+    return NextResponse.json(
+      { error: 'Bạn không có quyền truy cập danh sách model quản trị.', isAdmin: false },
+      { status: 403, headers: NO_STORE_HEADERS }
+    );
+  }
+  if (auth.status === 'error') {
+    return NextResponse.json(
+      { error: 'Không thể xác thực phiên quản trị do lỗi cấu hình máy chủ.' },
+      { status: 500, headers: NO_STORE_HEADERS }
+    );
+  }
+
   try {
     const env = getServerEnv();
     const endpoint = `${env.AI_BASE_URL}/models`;
+    const timeoutSignal = AbortSignal.timeout(PROVIDER_CATALOG_TIMEOUT_MS);
+    const fetchSignal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
 
     const response = await fetch(endpoint, {
       headers: {
@@ -28,45 +57,66 @@ export async function GET() {
         'HTTP-Referer': env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
         'X-Title': 'Calendai',
       },
-      next: { revalidate: 3600 },
+      cache: 'no-store',
+      signal: fetchSignal,
     });
 
     if (!response.ok) {
       throw new Error(`AI models API returned status ${response.status}`);
     }
 
-    const json = await response.json();
-    const rawModels: RawAIModel[] = Array.isArray(json?.data) ? json.data : [];
+    const json: unknown = await response.json();
+    const rawItems: unknown[] =
+      isPlainRecord(json) && Array.isArray(json.data) ? json.data : [];
 
-    if (rawModels.length === 0) {
-      throw new Error('Empty model list from AI provider');
-    }
+    const defaultModelId = getAdminModelConfig().primaryModel.trim();
+    const seenIds = new Set<string>();
+    const models: AIModelOption[] = [];
 
-    const defaultModelId = getAdminModelConfig().primaryModel;
+    for (const item of rawItems) {
+      if (!isPlainRecord(item) || typeof item.id !== 'string') continue;
+      const id = item.id.trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
 
-    const models: AIModelOption[] = rawModels.map((m) => {
+      const pricing = isPlainRecord(item.pricing) ? item.pricing : undefined;
       const isFree = Boolean(
-        m.id.endsWith(':free') ||
-          (m.pricing?.prompt === '0' && m.pricing?.completion === '0')
+        id.endsWith(':free') ||
+          (pricing?.prompt === '0' && pricing?.completion === '0')
       );
-      const supportsTools = Boolean(m.supported_parameters?.includes('tools'));
-      const formatted = formatModelOption(m.id, m.name, m.description);
+      const supportsTools =
+        Array.isArray(item.supported_parameters) && item.supported_parameters.includes('tools');
+      const rawName = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : undefined;
+      const rawDescription =
+        typeof item.description === 'string' && item.description.trim()
+          ? item.description.trim()
+          : undefined;
+      const contextLength =
+        typeof item.context_length === 'number' && Number.isFinite(item.context_length)
+          ? item.context_length
+          : undefined;
+
+      const formatted = formatModelOption(id, rawName, rawDescription);
 
       let badge: string | undefined;
-      if (m.id === defaultModelId) {
+      if (id === defaultModelId) {
         badge = 'Mặc định';
       } else if (isFree) {
         badge = 'Free';
       }
 
-      return {
+      models.push({
         ...formatted,
         badge,
         isFree,
         supportsTools,
-        contextLength: m.context_length,
-      };
-    });
+        contextLength,
+      });
+    }
+
+    if (models.length === 0) {
+      throw new Error('Empty model list from AI provider');
+    }
 
     // Sort: configured default model first, then models with tools, then alphabetically
     models.sort((a, b) => {
@@ -77,31 +127,50 @@ export async function GET() {
       return a.name.localeCompare(b.name);
     });
 
-    return NextResponse.json({
-      success: true,
-      defaultModel: defaultModelId,
-      total: models.length,
-      models,
-    });
-  } catch (error) {
-    let defaultModelId = process.env.AI_MODEL || process.env.OPENROUTER_MODEL || '';
+    return NextResponse.json(
+      {
+        success: true,
+        defaultModel: defaultModelId,
+        total: models.length,
+        models,
+      },
+      { headers: NO_STORE_HEADERS }
+    );
+  } catch {
+    let defaultModelId = (process.env.AI_MODEL || process.env.OPENROUTER_MODEL || '').trim();
     try {
-      defaultModelId = getAdminModelConfig().primaryModel;
+      defaultModelId = getAdminModelConfig().primaryModel.trim();
     } catch {
       // Fall back to raw env when server env validation fails
     }
+
+    if (!defaultModelId) {
+      return NextResponse.json(
+        {
+          success: false,
+          defaultModel: '',
+          total: 0,
+          models: [],
+          error: 'Không thể tải danh sách model từ nhà cung cấp AI.',
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
+
     const fallbackModel: AIModelOption = {
       ...formatModelOption(defaultModelId),
       badge: 'Mặc định',
     };
 
-    const errorMsg = error instanceof Error ? error.message : 'Fallback to default model';
-    return NextResponse.json({
-      success: false,
-      defaultModel: defaultModelId,
-      total: 1,
-      models: [fallbackModel],
-      error: errorMsg,
-    });
+    return NextResponse.json(
+      {
+        success: false,
+        defaultModel: defaultModelId,
+        total: 1,
+        models: [fallbackModel],
+        error: 'Không thể tải danh sách model từ nhà cung cấp AI. Đang hiển thị model mặc định hiện tại.',
+      },
+      { headers: NO_STORE_HEADERS }
+    );
   }
 }

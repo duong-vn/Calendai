@@ -25,6 +25,8 @@ export class ProviderCatalogError extends Error {
   }
 }
 
+export const PROVIDER_CATALOG_TIMEOUT_MS = 15_000;
+
 /*
  * Note on Vercel ephemeral filesystem:
  * Server-persisted model configuration lives in a JSON file (`data/admin-config.json` locally,
@@ -194,6 +196,8 @@ export function saveAdminModelConfig(input: {
  */
 export async function fetchProviderModelIds(signal?: AbortSignal): Promise<Set<string>> {
   const env = getServerEnv();
+  const timeoutSignal = AbortSignal.timeout(PROVIDER_CATALOG_TIMEOUT_MS);
+  const fetchSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
   let response: Response;
   try {
     response = await fetch(`${env.AI_BASE_URL}/models`, {
@@ -202,11 +206,11 @@ export async function fetchProviderModelIds(signal?: AbortSignal): Promise<Set<s
         'HTTP-Referer': env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
         'X-Title': 'Calendai',
       },
-      next: { revalidate: 3600 },
-      signal,
+      cache: 'no-store',
+      signal: fetchSignal,
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
+    if (signal?.aborted && !timeoutSignal.aborted) {
       throw error;
     }
     throw new ProviderCatalogError();
@@ -219,7 +223,10 @@ export async function fetchProviderModelIds(signal?: AbortSignal): Promise<Set<s
   let catalog: unknown;
   try {
     catalog = await response.json();
-  } catch {
+  } catch (error) {
+    if (signal?.aborted && !timeoutSignal.aborted) {
+      throw error;
+    }
     throw new ProviderCatalogError();
   }
 
@@ -229,7 +236,14 @@ export async function fetchProviderModelIds(signal?: AbortSignal): Promise<Set<s
 
   const ids = new Set<string>();
   for (const item of catalog.data) {
-    if (item !== null && typeof item === 'object' && 'id' in item && typeof item.id === 'string' && item.id.trim()) {
+    if (
+      item !== null &&
+      typeof item === 'object' &&
+      !Array.isArray(item) &&
+      'id' in item &&
+      typeof item.id === 'string' &&
+      item.id.trim()
+    ) {
       ids.add(item.id.trim());
     }
   }

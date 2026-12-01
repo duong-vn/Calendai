@@ -67,6 +67,23 @@ function makeSession(
   };
 }
 
+function makeMobileSession(email: string, id = 'mobile-user-1'): MobileSessionData {
+  const now = Date.now();
+  return {
+    kind: 'mobile',
+    user: { id, email, name: 'Mobile User' },
+    tokens: {
+      accessToken: 'google-access-token',
+      refreshToken: 'google-refresh-token',
+      expiresAt: now + 3600_000,
+      tokenType: 'Bearer',
+      scope: 'https://www.googleapis.com/auth/calendar.events',
+    },
+    createdAt: now - 1000,
+    expiresAt: now + 3600_000,
+  };
+}
+
 function makeSuccessModel(text: string, onStream?: () => void) {
   return new MockLanguageModelV1({
     doStream: async () => {
@@ -373,7 +390,9 @@ describe('Admin model config & fallback integration', () => {
 
     // GET /api/models reflects updated defaultModel
     const modelsRoute = await import('@/app/api/models/route');
-    const modelsRes = await modelsRoute.GET();
+    const modelsRes = await modelsRoute.GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(modelsRes.status).toBe(200);
+    expect(modelsRes.headers.get('Cache-Control')).toBe('no-store');
     const modelsJson = await modelsRes.json();
     expect(modelsJson.defaultModel).toBe('provider/new-primary');
 
@@ -1098,5 +1117,440 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(unverifiedMobileRes.status).toBe(403);
     expect(await unverifiedMobileRes.json()).toMatchObject({ isAdmin: false });
+  });
+
+  it('requires admin session on GET /api/models across guest, cookie, and mobile Bearer requests with no-store', async () => {
+    const { saveAdminModelConfig } = await import('@/lib/ai/admin-config');
+    saveAdminModelConfig({
+      primaryModel: 'secret/admin-primary',
+      fallbackModel: null,
+      updatedBy: 'admin@example.com',
+    });
+
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        data: [
+          { id: 'secret/admin-primary', name: 'Admin Primary' },
+          { id: 'openai/gpt-4o-mini', name: 'GPT-4o Mini' },
+        ],
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { GET } = await import('@/app/api/models/route');
+
+    // 1. Guest without cookie or Authorization -> 403, no-store, no upstream fetch, no secret model leak
+    const guestRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(guestRes.status).toBe(403);
+    expect(guestRes.headers.get('Cache-Control')).toBe('no-store');
+    const guestText = await guestRes.text();
+    expect(guestText).not.toContain('secret/admin-primary');
+    expect(JSON.parse(guestText)).toMatchObject({ isAdmin: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 2. Guest when AI env vars are missing -> still 403 without leaking env validation details
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+    const guestMissingEnvRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(guestMissingEnvRes.status).toBe(403);
+    expect(guestMissingEnvRes.headers.get('Cache-Control')).toBe('no-store');
+    const guestMissingEnvText = await guestMissingEnvRes.text();
+    expect(guestMissingEnvText).not.toContain('AI_API_KEY');
+    expect(guestMissingEnvText).not.toContain('AI_MODEL');
+    expect(guestMissingEnvText).not.toContain('SESSION_SECRET');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.stubEnv('AI_API_KEY', 'test-ai-key');
+    vi.stubEnv('AI_MODEL', 'provider/env-primary');
+
+    // 3. Non-admin web cookie -> 403
+    activeCookieToken = await encryptSession(makeSession('member@example.com', 'u-member'), TEST_SECRET);
+    const memberCookieRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(memberCookieRes.status).toBe(403);
+    expect(memberCookieRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 4. Non-admin valid mobile Bearer -> 403
+    activeCookieToken = undefined;
+    const memberBearer = await encryptMobileSession(makeMobileSession('member@example.com', 'm-member'), TEST_SECRET);
+    const memberBearerRes = await GET(
+      new Request('https://calendai.tduong.online/api/models', {
+        headers: { Authorization: `Bearer ${memberBearer}` },
+      })
+    );
+    expect(memberBearerRes.status).toBe(403);
+    expect(memberBearerRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 5. Invalid Bearer even when admin cookie exists -> 403 (never falls back to cookie)
+    activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    const invalidBearerRes = await GET(
+      new Request('https://calendai.tduong.online/api/models', {
+        headers: { Authorization: 'Bearer invalid-token' },
+      })
+    );
+    expect(invalidBearerRes.status).toBe(403);
+    expect(invalidBearerRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 6. Admin cookie (case-insensitive) -> 200 with no-store
+    activeCookieToken = await encryptSession(makeSession('secondadmin@example.com', 'u-admin2'), TEST_SECRET);
+    const adminCookieRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(adminCookieRes.status).toBe(200);
+    expect(adminCookieRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await adminCookieRes.json()).toMatchObject({
+      success: true,
+      defaultModel: 'secret/admin-primary',
+    });
+
+    // 7. Admin mobile Bearer (without cookie) -> 200 with no-store
+    activeCookieToken = undefined;
+    const adminBearer = await encryptMobileSession(makeMobileSession('admin@example.com', 'm-admin'), TEST_SECRET);
+    const adminBearerRes = await GET(
+      new Request('https://calendai.tduong.online/api/models', {
+        headers: { Authorization: `Bearer ${adminBearer}` },
+      })
+    );
+    expect(adminBearerRes.status).toBe(200);
+    expect(adminBearerRes.headers.get('Cache-Control')).toBe('no-store');
+    expect(await adminBearerRes.json()).toMatchObject({
+      success: true,
+      defaultModel: 'secret/admin-primary',
+    });
+  });
+
+  it('bypasses Next.js cache with no-store and applies timeout on GET /api/models and fetchProviderModelIds', async () => {
+    activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    let catalogCall = 0;
+    const fetchInitCalls: Array<RequestInit & { next?: unknown }> = [];
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      fetchInitCalls.push((init ?? {}) as RequestInit & { next?: unknown });
+      catalogCall += 1;
+      if (catalogCall === 1) {
+        return Response.json({
+          data: [{ id: 'provider/v1', name: 'Model V1' }],
+        });
+      }
+      return Response.json({
+        data: [
+          { id: 'provider/v1', name: 'Model V1' },
+          { id: 'provider/v2', name: 'Model V2' },
+        ],
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { GET } = await import('@/app/api/models/route');
+    const { POST } = await import('@/app/api/admin/config/route');
+    const { fetchProviderModelIds, ProviderCatalogError, PROVIDER_CATALOG_TIMEOUT_MS } = await import(
+      '@/lib/ai/admin-config'
+    );
+
+    const res1 = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(res1.status).toBe(200);
+    expect((await res1.json()).models.map((m: { id: string }) => m.id)).toEqual(['provider/v1']);
+    expect(fetchInitCalls[0].cache).toBe('no-store');
+    expect('next' in fetchInitCalls[0]).toBe(false);
+    expect(fetchInitCalls[0].signal).toBeInstanceOf(AbortSignal);
+
+    // Second reload sees newly added provider/v2 immediately and POST saves it
+    const res2 = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(res2.status).toBe(200);
+    expect((await res2.json()).models.map((m: { id: string }) => m.id)).toContain('provider/v2');
+    expect(fetchInitCalls[1].cache).toBe('no-store');
+    expect('next' in fetchInitCalls[1]).toBe(false);
+
+    const saveV2Res = await POST(
+      new Request('https://calendai.tduong.online/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://calendai.tduong.online',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ primaryModel: 'provider/v2', fallbackModel: null }),
+      })
+    );
+    expect(saveV2Res.status).toBe(200);
+    expect(fetchInitCalls[2].cache).toBe('no-store');
+    expect('next' in fetchInitCalls[2]).toBe(false);
+    expect(fetchInitCalls[2].signal).toBeInstanceOf(AbortSignal);
+
+    // Timeout aborts hanging fetch and surfaces ProviderCatalogError / 503
+    const timeoutController = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => timeoutController.signal);
+
+    fetchMock.mockImplementationOnce(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+            { once: true }
+          );
+          queueMicrotask(() => {
+            timeoutController.abort(new DOMException('The operation timed out', 'TimeoutError'));
+          });
+        })
+    );
+
+    await expect(fetchProviderModelIds()).rejects.toBeInstanceOf(ProviderCatalogError);
+    expect(timeoutSpy).toHaveBeenCalledWith(PROVIDER_CATALOG_TIMEOUT_MS);
+
+    timeoutSpy.mockRestore();
+
+    // Caller abort still propagates AbortError instead of ProviderCatalogError
+    const callerController = new AbortController();
+    fetchMock.mockImplementationOnce(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted by caller', 'AbortError')),
+            { once: true }
+          );
+          queueMicrotask(() => callerController.abort());
+        })
+    );
+
+    await expect(fetchProviderModelIds(callerController.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
+  it('safely filters malformed upstream catalog items in GET /api/models without crashing', async () => {
+    activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        data: [
+          null,
+          'bad',
+          123,
+          {},
+          { id: '' },
+          { id: '   ' },
+          { id: 42 },
+          {
+            id: ' openai/gpt-4o-mini ',
+            name: 'GPT-4o Mini',
+            supported_parameters: ['tools'],
+            pricing: { prompt: '0', completion: '0' },
+            context_length: 128000,
+          },
+          { id: 'openai/gpt-4o-mini', name: 'Duplicate' },
+          {
+            id: 'google/gemini:free',
+            name: null,
+            description: 99,
+            pricing: null,
+            supported_parameters: 'bad',
+            context_length: 'bad',
+          },
+        ],
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { GET } = await import('@/app/api/models/route');
+    const res = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.total).toBe(2);
+    expect(json.models.map((m: { id: string }) => m.id)).toEqual([
+      'openai/gpt-4o-mini',
+      'google/gemini:free',
+    ]);
+    expect(json.models[0]).toMatchObject({
+      id: 'openai/gpt-4o-mini',
+      supportsTools: true,
+      isFree: true,
+      contextLength: 128000,
+    });
+    expect(json.models[1]).toMatchObject({
+      id: 'google/gemini:free',
+      isFree: true,
+      supportsTools: false,
+      badge: 'Free',
+    });
+    expect(json.models[1].contextLength).toBeUndefined();
+
+    // When all entries are malformed/empty -> falls back safely to configured default model
+    fetchMock.mockResolvedValueOnce(Response.json({ data: [null, {}, { id: '   ' }] }));
+    const emptyValidRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(emptyValidRes.status).toBe(200);
+    expect(emptyValidRes.headers.get('Cache-Control')).toBe('no-store');
+    const emptyValidJson = await emptyValidRes.json();
+    expect(emptyValidJson).toMatchObject({
+      success: false,
+      defaultModel: 'provider/env-primary',
+      total: 1,
+    });
+    expect(emptyValidJson.models).toHaveLength(1);
+    expect(emptyValidJson.models[0].id).toBe('provider/env-primary');
+  });
+
+  it('sanitizes errors and avoids returning empty-id fallback model on GET /api/models', async () => {
+    activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValueOnce(new Error('INTERNAL_UPSTREAM_SECRET_500'))
+    );
+
+    const { GET } = await import('@/app/api/models/route');
+    const upstreamErrRes = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(upstreamErrRes.status).toBe(200);
+    expect(upstreamErrRes.headers.get('Cache-Control')).toBe('no-store');
+    const upstreamErrText = await upstreamErrRes.text();
+    expect(upstreamErrText).not.toContain('INTERNAL_UPSTREAM_SECRET_500');
+    expect(upstreamErrText).not.toContain('status 500');
+    const upstreamErrJson = JSON.parse(upstreamErrText);
+    expect(upstreamErrJson).toMatchObject({
+      success: false,
+      defaultModel: 'provider/env-primary',
+      total: 1,
+    });
+    expect(upstreamErrJson.models[0].id).toBe('provider/env-primary');
+    expect(upstreamErrJson.error).toBeTypeOf('string');
+
+    // Missing AI_API_KEY & AI_MODEL -> exercise the actual getServerSession resolver without mocking it
+    const adminCookie = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    const adminBearer = await encryptMobileSession(makeMobileSession('admin@example.com', 'm-admin'), TEST_SECRET);
+    const memberCookie = await encryptSession(makeSession('member@example.com', 'u-member'), TEST_SECRET);
+    const memberBearer = await encryptMobileSession(makeMobileSession('member@example.com', 'm-member'), TEST_SECRET);
+
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+
+    const missingAiFetchSpy = vi.fn();
+    vi.stubGlobal('fetch', missingAiFetchSpy);
+
+    const assertNoLeakAndNoStore = async (res: Response, expectedStatus: number) => {
+      expect(res.status).toBe(expectedStatus);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      const text = await res.text();
+      expect(text).not.toContain('AI_API_KEY');
+      expect(text).not.toContain('AI_MODEL');
+      expect(text).not.toContain('SESSION_SECRET');
+      expect(text).not.toContain('EnvSchema');
+      expect(text).not.toContain(TEST_SECRET);
+      return JSON.parse(text) as Record<string, unknown>;
+    };
+
+    // 1. Legitimate admin web cookie resolves through actual getServerSession -> 503 (not 403)
+    activeCookieToken = adminCookie;
+    const adminCookieMissingEnvJson = await assertNoLeakAndNoStore(
+      await GET(new Request('https://calendai.tduong.online/api/models')),
+      503
+    );
+    expect(adminCookieMissingEnvJson).toMatchObject({
+      success: false,
+      defaultModel: '',
+      total: 0,
+      models: [],
+    });
+
+    // 2. Legitimate admin mobile Bearer resolves through actual getServerSession -> 503 (not 403)
+    activeCookieToken = undefined;
+    const adminBearerMissingEnvJson = await assertNoLeakAndNoStore(
+      await GET(
+        new Request('https://calendai.tduong.online/api/models', {
+          headers: { Authorization: `Bearer ${adminBearer}` },
+        })
+      ),
+      503
+    );
+    expect(adminBearerMissingEnvJson).toMatchObject({
+      success: false,
+      defaultModel: '',
+      total: 0,
+      models: [],
+    });
+
+    // 3. Non-admin web cookie -> still 403
+    activeCookieToken = memberCookie;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/models')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    // 4. Non-admin mobile Bearer -> still 403
+    activeCookieToken = undefined;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(
+          new Request('https://calendai.tduong.online/api/models', {
+            headers: { Authorization: `Bearer ${memberBearer}` },
+          })
+        ),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    // 5. Tampered web cookie -> still 403
+    activeCookieToken = 'tampered.cookie.token.value.here';
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/models')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    // 6. Invalid Bearer even when admin cookie is set -> still 403 (no fallback to cookie)
+    activeCookieToken = adminCookie;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(
+          new Request('https://calendai.tduong.online/api/models', {
+            headers: { Authorization: 'Bearer invalid-token' },
+          })
+        ),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    // 7. Guest (no cookie or Bearer) -> still 403
+    activeCookieToken = undefined;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/models')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    expect(missingAiFetchSpy).not.toHaveBeenCalled();
+
+    // 8. Invalid SESSION_SECRET in production returns 500 (not masked as 403) without leaking secrets
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('SESSION_SECRET', 'short-invalid-secret');
+    activeCookieToken = adminCookie;
+    const prodCookieErrJson = await assertNoLeakAndNoStore(
+      await GET(new Request('https://calendai.tduong.online/api/models')),
+      500
+    );
+    expect(prodCookieErrJson.isAdmin).toBeUndefined();
+    expect(prodCookieErrJson.defaultModel).toBeUndefined();
+
+    activeCookieToken = undefined;
+    const prodBearerErrJson = await assertNoLeakAndNoStore(
+      await GET(
+        new Request('https://calendai.tduong.online/api/models', {
+          headers: { Authorization: `Bearer ${adminBearer}` },
+        })
+      ),
+      500
+    );
+    expect(prodBearerErrJson.isAdmin).toBeUndefined();
+    expect(prodBearerErrJson.defaultModel).toBeUndefined();
+    expect(missingAiFetchSpy).not.toHaveBeenCalled();
   });
 });

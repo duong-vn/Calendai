@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { getServerEnv } from '../env';
+import { getServerEnv, getSessionEnv } from '../env';
 import { GoogleOAuthError, refreshGoogleAccessToken } from './google-oauth';
 import { SESSION_COOKIE_NAME, decryptMobileSession, decryptSession, encryptSession } from './session';
 import type { SessionData } from './types';
@@ -29,8 +29,8 @@ export async function getServerSession(request?: Request): Promise<SessionData |
     // An explicit Authorization header is never allowed to fall back to web cookies.
     const match = /^Bearer ([A-Za-z0-9_.-]+)$/i.exec(authorization);
     if (!match || match[1].length > 32768) throw new AuthError();
-    const env = getServerEnv();
-    const session = await decryptMobileSession(match[1], env.SESSION_SECRET);
+    const { SESSION_SECRET } = getSessionEnv();
+    const session = await decryptMobileSession(match[1], SESSION_SECRET);
     if (!session) throw new AuthError();
     return session;
   }
@@ -38,8 +38,8 @@ export async function getServerSession(request?: Request): Promise<SessionData |
   const cookieStore = await cookies();
   const value = cookieStore.get(SESSION_COOKIE_NAME)?.value;
   if (!value) return null;
-  const env = getServerEnv();
-  return decryptSession(value, env.SESSION_SECRET);
+  const { SESSION_SECRET } = getSessionEnv();
+  return decryptSession(value, SESSION_SECRET);
 }
 
 export async function setServerSession(session: SessionData): Promise<void> {
