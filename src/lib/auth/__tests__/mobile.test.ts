@@ -8,8 +8,9 @@ import { POST as calendarConfirm } from '@/app/api/calendar/confirm/route';
 import { POST as calendarConflicts } from '@/app/api/calendar/conflicts/route';
 import { POST as calendarResolve } from '@/app/api/calendar/resolve/route';
 import { GET as calendarUpcoming } from '@/app/api/calendar/upcoming/route';
-import { AuthError, authErrorResponse, getServerSession, getValidAccessToken } from '../server-session';
+import { AuthError, authErrorResponse, getServerSession, getValidAccessToken, setServerSession } from '../server-session';
 import { GoogleOAuthError } from '../google-oauth';
+import { mobileSessionResponse } from '../mobile';
 import {
   decryptMobileSession,
   decryptSession,
@@ -18,7 +19,7 @@ import {
   SESSION_COOKIE_NAME,
   SESSION_EXPIRATION_SECONDS,
 } from '../session';
-import { EnvSchema } from '../../env';
+import { DEVELOPMENT_SESSION_KEY, EnvSchema } from '../../env';
 import type { MobileSessionData, SessionData } from '../types';
 
 const cookieMocks = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), delete: vi.fn() }));
@@ -105,6 +106,258 @@ describe('Request-aware auth resolver', () => {
 
     cookieMocks.get.mockReturnValue({ value: 'tampered.cookie.token.data.here' });
     expect(await getServerSession()).toBeNull();
+  });
+
+  it('persists sessions, handles mobile exchange/refresh, and serves Auth & Calendar routes (including web token refresh) without AI env vars', async () => {
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+
+    const mobile = sampleSession();
+    const web: SessionData = { user: mobile.user, tokens: { ...mobile.tokens }, createdAt: mobile.createdAt };
+
+    // 1. setServerSession and mobileSessionResponse succeed without AI env vars
+    await setServerSession(web);
+    expect(cookieMocks.set).toHaveBeenCalledOnce();
+    expect(cookieMocks.set.mock.calls[0][0]).toBe(SESSION_COOKIE_NAME);
+    expect(await decryptSession(cookieMocks.set.mock.calls[0][1], key)).toEqual(web);
+
+    const mobileRes = await mobileSessionResponse(mobile);
+    expect(mobileRes.status).toBe(200);
+    expect(mobileRes.headers.get('Cache-Control')).toBe('no-store');
+    const mobilePayload = await mobileRes.json();
+    expect(await decryptMobileSession(mobilePayload.session, key)).toEqual(mobile);
+
+    // 2. Mobile OAuth exchange & refresh succeed without AI env vars
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(Response.json(googleGrant('exchanged-access')))
+        .mockResolvedValueOnce(
+          Response.json({ id: 'google-user', email: 'user@example.com', name: 'Người dùng', verified_email: true })
+        )
+    );
+    const exchangeRes = await exchange(exchangeRequest({ code: 'native-sdk-code' }));
+    expect(exchangeRes.status).toBe(200);
+    const exchangeJson = await exchangeRes.json();
+    expect(await decryptMobileSession(exchangeJson.session, key)).toMatchObject({
+      kind: 'mobile',
+      tokens: { accessToken: 'exchanged-access' },
+    });
+
+    const staleMobile = sampleSession();
+    staleMobile.tokens.expiresAt = Date.now() - 1000;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json(googleGrant('refreshed-mobile-access'))));
+    const refreshRes = await refresh(await bearerRequest('/api/auth/mobile/refresh', staleMobile));
+    expect(refreshRes.status).toBe(200);
+    const refreshJson = await refreshRes.json();
+    expect(await decryptMobileSession(refreshJson.session, key)).toMatchObject({
+      kind: 'mobile',
+      tokens: { accessToken: 'refreshed-mobile-access' },
+    });
+
+    // 3. Auth status & logout succeed for web cookie and mobile Bearer without AI env vars
+    cookieMocks.get.mockReturnValue({ value: await encryptSession(web, key) });
+    const webStatusRes = await status(new Request('https://calendai.tduong.online/api/auth/google/status'));
+    expect(webStatusRes.status).toBe(200);
+    expect(await webStatusRes.json()).toMatchObject({ authenticated: true, user: web.user });
+
+    const mobileStatusRes = await status(await bearerRequest('/api/auth/google/status', mobile, 'GET'));
+    expect(mobileStatusRes.status).toBe(200);
+    expect(await mobileStatusRes.json()).toMatchObject({ authenticated: true, user: mobile.user });
+
+    const bearerLogoutRes = await logout(await bearerRequest('/api/auth/google/logout', mobile));
+    expect(bearerLogoutRes.status).toBe(200);
+
+    // 4. All 4 Calendar routes work without AI env vars, including web token refresh calling setServerSession
+    const proposalBody = {
+      proposalId: 'prop-no-ai-env',
+      summary: 'Họp không cần AI env',
+      startDateTime: '2026-10-12T09:00:00+07:00',
+      endDateTime: '2026-10-12T10:00:00+07:00',
+      createMeet: false,
+    };
+    const conflictEvent = {
+      id: 'busy-no-ai',
+      etag: '"v1"',
+      summary: 'Lịch bận',
+      status: 'confirmed',
+      start: { dateTime: proposalBody.startDateTime },
+      end: { dateTime: proposalBody.endDateTime },
+    };
+
+    const expiredWeb: SessionData = {
+      user: mobile.user,
+      tokens: { ...mobile.tokens, expiresAt: Date.now() - 1000 },
+      createdAt: mobile.createdAt,
+    };
+    cookieMocks.get.mockReturnValue({ value: await encryptSession(expiredWeb, key) });
+    cookieMocks.set.mockClear();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return Response.json(googleGrant('refreshed-web-access'));
+        }
+        if (init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        if (init?.method === 'POST') {
+          return Response.json({ ...JSON.parse(String(init.body)), id: 'created-no-ai' });
+        }
+        if (url.includes('/events/busy-no-ai')) {
+          return Response.json(conflictEvent);
+        }
+        if (!url.includes('?')) {
+          return Response.json({}, { status: 404 });
+        }
+        return Response.json({ timeZone: 'Asia/Ho_Chi_Minh', items: [] });
+      })
+    );
+
+    expect((await calendarUpcoming(new Request('https://calendai.tduong.online/api/calendar/upcoming'))).status).toBe(200);
+    expect(cookieMocks.set).toHaveBeenCalledOnce();
+
+    expect(
+      (
+        await calendarConflicts(
+          new Request('https://calendai.tduong.online/api/calendar/conflicts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(proposalBody),
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    expect(
+      (
+        await calendarConfirm(
+          new Request('https://calendai.tduong.online/api/calendar/confirm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(proposalBody),
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    expect(
+      (
+        await calendarResolve(
+          new Request('https://calendai.tduong.online/api/calendar/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              proposal: proposalBody,
+              eventId: conflictEvent.id,
+              etag: conflictEvent.etag,
+              action: 'cancel',
+            }),
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    // Mobile Bearer on all 4 Calendar routes without AI env vars
+    expect((await calendarUpcoming(await bearerRequest('/api/calendar/upcoming', mobile, 'GET'))).status).toBe(200);
+    expect(
+      (
+        await calendarConflicts(
+          new Request('https://calendai.tduong.online/api/calendar/conflicts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await encryptMobileSession(mobile, key)}` },
+            body: JSON.stringify(proposalBody),
+          })
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await calendarConfirm(
+          new Request('https://calendai.tduong.online/api/calendar/confirm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await encryptMobileSession(mobile, key)}` },
+            body: JSON.stringify(proposalBody),
+          })
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await calendarResolve(
+          new Request('https://calendai.tduong.online/api/calendar/resolve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await encryptMobileSession(mobile, key)}` },
+            body: JSON.stringify({
+              proposal: proposalBody,
+              eventId: conflictEvent.id,
+              etag: conflictEvent.etag,
+              action: 'cancel',
+            }),
+          })
+        )
+      ).status
+    ).toBe(200);
+  });
+
+  it.each([
+    ['missing', ''],
+    ['development default', DEVELOPMENT_SESSION_KEY],
+    ['too short', 'too-short'],
+    ['low entropy', 'a'.repeat(40)],
+  ])('fails closed in production when SESSION_SECRET is %s (%s)', async (_label, badSecret) => {
+    const mobile = sampleSession();
+    const web: SessionData = { user: mobile.user, tokens: { ...mobile.tokens }, createdAt: mobile.createdAt };
+    const validWebCookie = await encryptSession(web, key);
+    const validMobileBearer = await encryptMobileSession(mobile, key);
+
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('SESSION_SECRET', badSecret);
+    cookieMocks.set.mockClear();
+
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await expect(setServerSession(web)).rejects.toThrow();
+    expect(cookieMocks.set).not.toHaveBeenCalled();
+
+    await expect(mobileSessionResponse(mobile)).rejects.toThrow();
+
+    const exchangeRes = await exchange(exchangeRequest({ code: 'native-sdk-code' }));
+    expect(exchangeRes.status).toBe(500);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const exchangeText = await exchangeRes.text();
+    expect(exchangeText).not.toContain('SESSION_SECRET');
+    if (badSecret) expect(exchangeText).not.toContain(badSecret);
+
+    const refreshRes = await refresh(
+      new Request('https://app.example.com/api/auth/mobile/refresh', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${validMobileBearer}` },
+      })
+    );
+    expect(refreshRes.status).toBe(500);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const refreshText = await refreshRes.text();
+    expect(refreshText).not.toContain('SESSION_SECRET');
+    if (badSecret) expect(refreshText).not.toContain(badSecret);
+
+    cookieMocks.get.mockReturnValue({ value: validWebCookie });
+    const webStatusErr = await status(new Request('https://app.example.com/api/auth/google/status'));
+    expect(webStatusErr.status).toBe(500);
+    expect(await webStatusErr.text()).not.toContain('SESSION_SECRET');
+
+    cookieMocks.get.mockReturnValue(undefined);
+    const bearerStatusErr = await status(
+      new Request('https://app.example.com/api/auth/google/status', {
+        headers: { Authorization: `Bearer ${validMobileBearer}` },
+      })
+    );
+    expect(bearerStatusErr.status).toBe(500);
+    expect(await bearerStatusErr.text()).not.toContain('SESSION_SECRET');
   });
 
   it('does not accept a web JWE as a Bearer credential', async () => {

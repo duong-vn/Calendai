@@ -5,7 +5,9 @@ import path from 'node:path';
 import { APICallError, simulateReadableStream } from 'ai';
 import { MockLanguageModelV1 } from 'ai/test';
 import { NextRequest } from 'next/server';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEVELOPMENT_SESSION_KEY } from '@/lib/env';
 import { resetChatRateLimit } from '@/lib/chat/rate-limit';
 import { GOOGLE_OAUTH_MESSAGES } from '@/lib/auth/oauth-error';
 import {
@@ -1552,5 +1554,213 @@ describe('Admin model config & fallback integration', () => {
     expect(prodBearerErrJson.isAdmin).toBeUndefined();
     expect(prodBearerErrJson.defaultModel).toBeUndefined();
     expect(missingAiFetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders /admin envLoadError and distinguishes admin 500 vs 403 on /api/admin/config when AI env vars are missing or production SESSION_SECRET is invalid', async () => {
+    const adminCookie = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    const adminBearer = await encryptMobileSession(makeMobileSession('admin@example.com', 'm-admin'), TEST_SECRET);
+    const memberCookie = await encryptSession(makeSession('member@example.com', 'u-member'), TEST_SECRET);
+    const memberBearer = await encryptMobileSession(makeMobileSession('member@example.com', 'm-member'), TEST_SECRET);
+
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+
+    const { middleware } = await import('@/middleware');
+    const AdminPage = (await import('@/app/admin/page')).default;
+    const { GET, POST } = await import('@/app/api/admin/config/route');
+
+    const assertNoLeakAndNoStore = async (res: Response, expectedStatus: number) => {
+      expect(res.status).toBe(expectedStatus);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      const text = await res.text();
+      expect(text).not.toContain('AI_API_KEY');
+      expect(text).not.toContain('AI_MODEL');
+      expect(text).not.toContain('SESSION_SECRET');
+      expect(text).not.toContain('EnvSchema');
+      expect(text).not.toContain(TEST_SECRET);
+      return JSON.parse(text) as Record<string, unknown>;
+    };
+
+    // 1. AdminPage renders envLoadError instead of crashing 500 when AI env vars are missing
+    const mwAdmin = await middleware(
+      new NextRequest('https://calendai.tduong.online/admin', {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${adminCookie}` },
+      })
+    );
+    expect(mwAdmin.status).toBe(200);
+
+    activeCookieToken = adminCookie;
+    const adminHtml = renderToStaticMarkup(await AdminPage());
+    expect(adminHtml).toContain('Máy chủ chưa cấu hình AI_API_KEY hoặc AI_MODEL đầy đủ.');
+    expect(adminHtml).not.toContain('403 — Không có quyền truy cập');
+
+    // Non-admin & guest still see 403 on AdminPage
+    activeCookieToken = memberCookie;
+    expect(renderToStaticMarkup(await AdminPage())).toContain('403 — Không có quyền truy cập');
+    activeCookieToken = undefined;
+    expect(renderToStaticMarkup(await AdminPage())).toContain('403 — Không có quyền truy cập');
+
+    // 2. GET /api/admin/config returns 500 (not 403 { isAdmin: false }) for verified admin web cookie & mobile Bearer
+    activeCookieToken = adminCookie;
+    const adminCookieGetJson = await assertNoLeakAndNoStore(
+      await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+      500
+    );
+    expect(adminCookieGetJson.isAdmin).toBeUndefined();
+    expect(adminCookieGetJson.error).toBe('Máy chủ chưa được cấu hình AI đầy đủ.');
+
+    activeCookieToken = undefined;
+    const adminBearerGetJson = await assertNoLeakAndNoStore(
+      await GET(
+        new Request('https://calendai.tduong.online/api/admin/config', {
+          headers: { Authorization: `Bearer ${adminBearer}` },
+        })
+      ),
+      500
+    );
+    expect(adminBearerGetJson.isAdmin).toBeUndefined();
+    expect(adminBearerGetJson.error).toBe('Máy chủ chưa được cấu hình AI đầy đủ.');
+
+    // Non-admin, tampered cookie, invalid Bearer, and guest still receive 403 { isAdmin: false }
+    activeCookieToken = memberCookie;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    activeCookieToken = undefined;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(
+          new Request('https://calendai.tduong.online/api/admin/config', {
+            headers: { Authorization: `Bearer ${memberBearer}` },
+          })
+        ),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    activeCookieToken = 'tampered.cookie.token.value.here';
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    activeCookieToken = adminCookie;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(
+          new Request('https://calendai.tduong.online/api/admin/config', {
+            headers: { Authorization: 'Bearer invalid-token' },
+          })
+        ),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    activeCookieToken = undefined;
+    expect(
+      await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+        403
+      )
+    ).toMatchObject({ isAdmin: false });
+
+    // POST /api/admin/config passes admin auth and fails at provider catalog (503) rather than false 403
+    activeCookieToken = adminCookie;
+    const adminPostMissingAi = await assertNoLeakAndNoStore(
+      await POST(
+        new Request('https://calendai.tduong.online/api/admin/config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://calendai.tduong.online',
+            'Sec-Fetch-Site': 'same-origin',
+          },
+          body: JSON.stringify({ primaryModel: 'provider/a', fallbackModel: null }),
+        })
+      ),
+      503
+    );
+    expect(adminPostMissingAi.isAdmin).toBeUndefined();
+
+    // 3. Invalid SESSION_SECRET in production fails closed on middleware/AdminPage and returns 500 (not 403) on GET/POST /api/admin/config
+    for (const badSecret of ['short-invalid-secret', DEVELOPMENT_SESSION_KEY]) {
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('SESSION_SECRET', badSecret);
+
+      const mwBadSecret = await middleware(
+        new NextRequest('https://calendai.tduong.online/admin', {
+          headers: { cookie: `${SESSION_COOKIE_NAME}=${adminCookie}` },
+        })
+      );
+      expect(mwBadSecret.status).toBe(403);
+
+      activeCookieToken = adminCookie;
+      await expect(AdminPage()).rejects.toThrow();
+
+      const getProdCookieErr = await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+        500
+      );
+      expect(getProdCookieErr.isAdmin).toBeUndefined();
+
+      const postProdCookieErr = await assertNoLeakAndNoStore(
+        await POST(
+          new Request('https://calendai.tduong.online/api/admin/config', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: 'https://calendai.tduong.online',
+              'Sec-Fetch-Site': 'same-origin',
+            },
+            body: JSON.stringify({ primaryModel: 'provider/a', fallbackModel: null }),
+          })
+        ),
+        500
+      );
+      expect(postProdCookieErr.isAdmin).toBeUndefined();
+
+      activeCookieToken = undefined;
+      const getProdBearerErr = await assertNoLeakAndNoStore(
+        await GET(
+          new Request('https://calendai.tduong.online/api/admin/config', {
+            headers: { Authorization: `Bearer ${adminBearer}` },
+          })
+        ),
+        500
+      );
+      expect(getProdBearerErr.isAdmin).toBeUndefined();
+
+      const postProdBearerErr = await assertNoLeakAndNoStore(
+        await POST(
+          new Request('https://calendai.tduong.online/api/admin/config', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: 'https://calendai.tduong.online',
+              'Sec-Fetch-Site': 'same-origin',
+              Authorization: `Bearer ${adminBearer}`,
+            },
+            body: JSON.stringify({ primaryModel: 'provider/a', fallbackModel: null }),
+          })
+        ),
+        500
+      );
+      expect(postProdBearerErr.isAdmin).toBeUndefined();
+
+      // Guest (no cookie or Bearer) still gets 403 { isAdmin: false }
+      const guestProdGet = await assertNoLeakAndNoStore(
+        await GET(new Request('https://calendai.tduong.online/api/admin/config')),
+        403
+      );
+      expect(guestProdGet).toMatchObject({ isAdmin: false });
+    }
   });
 });
