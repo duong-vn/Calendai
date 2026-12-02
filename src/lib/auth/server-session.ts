@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { getServerEnv, getSessionEnv } from '../env';
+import { getSessionEnv } from '../env';
 import { GoogleOAuthError, refreshGoogleAccessToken } from './google-oauth';
 import { SESSION_COOKIE_NAME, decryptMobileSession, decryptSession, encryptSession } from './session';
 import type { SessionData } from './types';
@@ -43,8 +43,8 @@ export async function getServerSession(request?: Request): Promise<SessionData |
 }
 
 export async function setServerSession(session: SessionData): Promise<void> {
-  const env = getServerEnv();
-  const encrypted = await encryptSession(session, env.SESSION_SECRET);
+  const { SESSION_SECRET } = getSessionEnv();
+  const encrypted = await encryptSession(session, SESSION_SECRET);
   const cookieStore = await cookies();
   cookieStore.set(SESSION_COOKIE_NAME, encrypted, {
     httpOnly: true,

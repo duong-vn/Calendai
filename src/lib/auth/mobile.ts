@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getServerEnv } from '../env';
+import { getSessionEnv } from '../env';
 import { authErrorResponse } from './server-session';
 import { encryptMobileSession } from './session';
 import type { MobileSessionData } from './types';
@@ -57,9 +57,9 @@ export async function readMobileExchangeCode(request: Request): Promise<string> 
 }
 
 export async function mobileSessionResponse(session: MobileSessionData): Promise<Response> {
-  const env = getServerEnv();
+  const { SESSION_SECRET } = getSessionEnv();
   return Response.json({
-    session: await encryptMobileSession(session, env.SESSION_SECRET),
+    session: await encryptMobileSession(session, SESSION_SECRET),
     user: session.user,
     expiresAt: session.expiresAt,
     accessTokenExpiresAt: session.tokens.expiresAt,

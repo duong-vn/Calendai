@@ -8,7 +8,8 @@ import {
 } from '@/lib/ai/admin-config';
 import { isAdminSession } from '@/lib/auth/admin';
 import { requireJsonContentType, requireSameOrigin } from '@/lib/auth/request-guards';
-import { getServerSession } from '@/lib/auth/server-session';
+import { AuthError, getServerSession } from '@/lib/auth/server-session';
+import type { SessionData } from '@/lib/auth/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,21 +24,37 @@ const UpdateAdminConfigSchema = z.object({
     .transform((value) => (value && value.length > 0 ? value : null)),
 });
 
-async function resolveAdminSession(request: Request) {
+type AdminAuthResolution =
+  | { status: 'authorized'; session: SessionData }
+  | { status: 'forbidden' }
+  | { status: 'error' };
+
+async function resolveAdminSession(request: Request): Promise<AdminAuthResolution> {
   try {
     const session = await getServerSession(request);
-    return isAdminSession(session) ? session : null;
-  } catch {
-    return null;
+    return isAdminSession(session) && session
+      ? { status: 'authorized', session }
+      : { status: 'forbidden' };
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return { status: 'forbidden' };
+    }
+    return { status: 'error' };
   }
 }
 
 export async function GET(request: Request) {
-  const adminSession = await resolveAdminSession(request);
-  if (!adminSession) {
+  const auth = await resolveAdminSession(request);
+  if (auth.status === 'forbidden') {
     return NextResponse.json(
       { error: 'Bạn không có quyền truy cập trang quản trị.', isAdmin: false },
       { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  if (auth.status === 'error') {
+    return NextResponse.json(
+      { error: 'Không thể xác thực phiên quản trị do lỗi cấu hình máy chủ.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -70,13 +87,20 @@ export async function POST(request: Request) {
   });
   if (originError) return originError;
 
-  const adminSession = await resolveAdminSession(request);
-  if (!adminSession) {
+  const auth = await resolveAdminSession(request);
+  if (auth.status === 'forbidden') {
     return NextResponse.json(
       { error: 'Bạn không có quyền thay đổi cấu hình quản trị.', isAdmin: false },
       { status: 403, headers: { 'Cache-Control': 'no-store' } }
     );
   }
+  if (auth.status === 'error') {
+    return NextResponse.json(
+      { error: 'Không thể xác thực phiên quản trị do lỗi cấu hình máy chủ.' },
+      { status: 500, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  const adminSession = auth.session;
 
   let json: unknown;
   try {
