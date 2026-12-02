@@ -63,47 +63,157 @@ class ModelStreamAttemptError extends Error {
   }
 }
 
-function getErrorStatusCode(error: unknown): number | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  if (APICallError.isInstance(error)) return error.statusCode;
-  if (RetryError.isInstance(error)) {
-    return getErrorStatusCode(error.lastError);
+const TRANSIENT_NETWORK_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'UND_ERR_SOCKET',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ECONNABORTED',
+  'UND_ERR_CLOSED',
+  'UND_ERR_DESTROYED',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+function parseHttpErrorStatusCode(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value >= 400 && value <= 599 ? value : undefined;
   }
-  const record = error as Record<string, unknown>;
-  if (typeof record.statusCode === 'number') return record.statusCode;
-  if (typeof record.status === 'number') return record.status;
-  if (record.lastError) return getErrorStatusCode(record.lastError);
-  if (record.cause) return getErrorStatusCode(record.cause);
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^[45]\d{2}$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+  }
   return undefined;
 }
 
-function isTimeoutLikeError(error: unknown): boolean {
+function getNestedErrors(error: unknown): unknown[] {
+  if (!error || typeof error !== 'object') return [];
+  const record = error as Record<string, unknown>;
+  const nested: unknown[] = [];
+  if (RetryError.isInstance(error) && error.lastError) {
+    nested.push(error.lastError);
+  }
+  if (record.lastError) nested.push(record.lastError);
+  if (record.cause) nested.push(record.cause);
+  if (record.error) nested.push(record.error);
+  if (record.data) nested.push(record.data);
+  if (Array.isArray(record.errors)) {
+    nested.push(...record.errors);
+  }
+  return nested;
+}
+
+function getErrorStatusCode(error: unknown, seen = new Set<object>()): number | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  if (seen.has(error)) return undefined;
+  seen.add(error);
+
+  if (APICallError.isInstance(error)) {
+    const apiStatus = parseHttpErrorStatusCode(error.statusCode);
+    if (apiStatus !== undefined) return apiStatus;
+  }
+
+  const record = error as Record<string, unknown>;
+  const direct =
+    parseHttpErrorStatusCode(record.statusCode) ??
+    parseHttpErrorStatusCode(record.status) ??
+    parseHttpErrorStatusCode(record.code);
+  if (direct !== undefined) return direct;
+
+  for (const nested of getNestedErrors(error)) {
+    const status = getErrorStatusCode(nested, seen);
+    if (status !== undefined) return status;
+  }
+  return undefined;
+}
+
+function isTimeoutLikeError(error: unknown, seen = new Set<object>()): boolean {
   if (!error || typeof error !== 'object') return false;
-  if (RetryError.isInstance(error)) return isTimeoutLikeError(error.lastError);
+  if (seen.has(error)) return false;
+  seen.add(error);
+
   const record = error as Record<string, unknown>;
   const name = typeof record.name === 'string' ? record.name : '';
-  const code = typeof record.code === 'string' ? record.code : '';
+  const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
   const message = typeof record.message === 'string' ? record.message : '';
   if (
     name === 'TimeoutError' ||
     code === 'ETIMEDOUT' ||
     code === 'UND_ERR_HEADERS_TIMEOUT' ||
     code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT' ||
     /timeout|timed out/i.test(message)
   ) {
     return true;
   }
-  return record.cause ? isTimeoutLikeError(record.cause) : false;
+  for (const nested of getNestedErrors(error)) {
+    if (isTimeoutLikeError(nested, seen)) return true;
+  }
+  return false;
+}
+
+function isAbortLikeError(error: unknown, seen = new Set<object>()): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (seen.has(error)) return false;
+  seen.add(error);
+
+  const record = error as Record<string, unknown>;
+  const name = typeof record.name === 'string' ? record.name : '';
+  const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  if (name === 'AbortError' || code === 'ABORT_ERR') {
+    return true;
+  }
+  for (const nested of getNestedErrors(error)) {
+    if (isAbortLikeError(nested, seen)) return true;
+  }
+  return false;
+}
+
+function isTransientNetworkError(error: unknown, seen = new Set<object>()): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (seen.has(error)) return false;
+  seen.add(error);
+
+  const record = error as Record<string, unknown>;
+  const code = typeof record.code === 'string' ? record.code.trim().toUpperCase() : '';
+  const message = typeof record.message === 'string' ? record.message : '';
+  if (code && TRANSIENT_NETWORK_ERROR_CODES.has(code)) {
+    return true;
+  }
+  if (/socket hang up|other side closed/i.test(message)) {
+    return true;
+  }
+
+  const nestedErrors = getNestedErrors(error);
+  for (const nested of nestedErrors) {
+    if (isTransientNetworkError(nested, seen)) return true;
+  }
+
+  if (
+    error instanceof TypeError &&
+    /^fetch failed$/i.test(message.trim()) &&
+    nestedErrors.length === 0
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 function isFallbackEligibleError(error: unknown, timedOut: boolean, requestAborted: boolean): boolean {
   if (requestAborted) return false;
   if (timedOut) return true;
   const statusCode = getErrorStatusCode(error);
-  if (statusCode === 429 || (statusCode !== undefined && statusCode >= 500 && statusCode <= 599)) {
-    return true;
+  if (statusCode !== undefined) {
+    return statusCode === 429 || (statusCode >= 500 && statusCode <= 599);
   }
-  return isTimeoutLikeError(error);
+  if (isAbortLikeError(error)) return false;
+  return isTimeoutLikeError(error) || isTransientNetworkError(error);
 }
 
 async function readChunkWithTimeout(
