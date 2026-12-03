@@ -61,6 +61,63 @@ describe('Blocking calendar overlap lookup', () => {
     expect((await findCalendarConflicts('access', proposal)).map((event) => event.id)).toEqual(['busy-1']);
   });
 
+  it('ignores non-blocking events with empty or omitted end and normalizes blocking timed end: {}', async () => {
+    const nonBlockingEmptyEnds = [
+      {
+        id: 'free-empty-end', etag: '"n1"', summary: 'Free reminder', status: 'confirmed',
+        transparency: 'transparent',
+        start: { dateTime: '2026-10-12T09:15:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'cancelled-empty-end', etag: '"n2"', summary: 'Cancelled', status: 'cancelled',
+        start: { dateTime: '2026-10-12T09:20:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'declined-empty-end', etag: '"n3"', summary: 'Declined', status: 'confirmed',
+        attendees: [{ self: true, responseStatus: 'declined' }],
+        start: { dateTime: '2026-10-12T09:25:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'free-allday-omitted', etag: '"n4"', summary: 'Free all day', status: 'confirmed',
+        transparency: 'transparent',
+        start: { date: '2026-10-12' },
+      },
+      {
+        id: 'free-timed-omitted', etag: '"n5"', summary: 'Free timed omitted', status: 'confirmed',
+        transparency: 'transparent',
+        start: { dateTime: '2026-10-12T09:10:00+07:00' },
+      },
+    ];
+    const blockingTimedEmptyEnds = [
+      {
+        id: 'timed-empty-end', etag: '"t1"', summary: 'Mốc không có giờ kết thúc', status: 'confirmed',
+        start: { dateTime: '2026-10-12T09:30:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'timed-unspecified-empty-end', etag: '"t2"', summary: 'Mốc unspecified', status: 'confirmed',
+        endTimeUnspecified: true,
+        start: { dateTime: '2026-10-12T09:35:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'timed-tz-only-end', etag: '"t3"', summary: 'Mốc tz-only end', status: 'confirmed',
+        start: { dateTime: '2026-10-12T09:40:00+07:00' },
+        end: { timeZone: 'Asia/Ho_Chi_Minh' },
+      },
+    ];
+
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(page([...nonBlockingEmptyEnds, ...blockingTimedEmptyEnds]))
+      .mockResolvedValueOnce(page([...nonBlockingEmptyEnds, ...blockingTimedEmptyEnds, existing])));
+
+    expect(await findCalendarConflicts('access', proposal)).toEqual([]);
+    expect((await findCalendarConflicts('access', proposal)).map((event) => event.id)).toEqual(['busy-1']);
+  });
+
   it('paginates every page and excludes cancelled, free, declined, boundary and own events', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(page([
       { id: 'deleted', status: 'cancelled' },
@@ -92,6 +149,29 @@ describe('Blocking calendar overlap lookup', () => {
   });
 
   it.each([
+    ['omitted end with endTimeUnspecified', 'Asia/Ho_Chi_Minh', '2026-10-12', { endTimeUnspecified: true }, '2026-10-11T17:00:00.000Z', '2026-10-12T17:00:00.000Z'],
+    ['omitted end without flag', 'Asia/Ho_Chi_Minh', '2026-10-12', {}, '2026-10-11T17:00:00.000Z', '2026-10-12T17:00:00.000Z'],
+    ['empty end object', 'Asia/Ho_Chi_Minh', '2026-10-12', { end: {} }, '2026-10-11T17:00:00.000Z', '2026-10-12T17:00:00.000Z'],
+    ['DST spring-forward day', 'America/New_York', '2026-03-08', { endTimeUnspecified: true }, '2026-03-08T05:00:00.000Z', '2026-03-09T04:00:00.000Z'],
+    ['year boundary', 'Asia/Ho_Chi_Minh', '2026-12-31', { end: {} }, '2026-12-30T17:00:00.000Z', '2026-12-31T17:00:00.000Z'],
+  ])('treats blocking all-day event with %s as 1 full day in %s', async (_label, timeZone, date, extra, expectedStart, expectedEnd) => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(page([{ id: 'allday-1', etag: '"a1"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date }, ...extra }], { timeZone }))
+      .mockResolvedValueOnce(page([{ id: 'allday-1', etag: '"a1"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date }, ...extra }], { timeZone })));
+
+    const overlapRange = date === '2026-12-31'
+      ? { startDateTime: '2026-12-31T09:00:00+07:00', endDateTime: '2026-12-31T10:00:00+07:00' }
+      : { startDateTime: expectedStart, endDateTime: expectedEnd };
+    const conflicts = await findCalendarConflicts('access', overlapRange);
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({ id: 'allday-1', start: expectedStart, end: expectedEnd, timeZone, isAllDay: true });
+
+    const nextDayStart = new Date(Date.parse(expectedEnd)).toISOString();
+    const nextDayEnd = new Date(Date.parse(expectedEnd) + 3600000).toISOString();
+    expect(await findCalendarConflicts('access', { startDateTime: nextDayStart, endDateTime: nextDayEnd })).toEqual([]);
+  });
+
+  it.each([
     {},
     { timeZone: 'Asia/Ho_Chi_Minh', items: 'bad' },
     { timeZone: 'bad-zone', items: [] },
@@ -103,6 +183,9 @@ describe('Blocking calendar overlap lookup', () => {
     { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, start: { date: '2026-10-13' }, end: { date: '2026-10-12' } }] },
     { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, end: { dateTime: 'not-a-date' } }] },
     { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, end: { date: '2026-10-13' } }] },
+    { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, start: {} }] },
+    { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, end: { date: '2026-10-13', dateTime: '2026-10-12T10:30:00+07:00' } }] },
+    { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...existing, start: { dateTime: '2026-10-12T09:30:00+07:00' }, end: {}, etag: undefined }] },
     { timeZone: 'Asia/Ho_Chi_Minh', items: [], error: { message: 'private diagnostic' } },
   ])('fails closed on invalid provider results %j', async (data) => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(data)));
@@ -186,6 +269,8 @@ describe('Conditional conflict resolution', () => {
     { ...existing, attendees: [{ self: true, responseStatus: 'declined' }] },
     { ...existing, start: { dateTime: proposal.endDateTime }, end: { dateTime: '2026-10-12T11:00:00+07:00' } },
     { ...existing, start: { dateTime: '2026-10-12T09:30:00+07:00' }, end: { dateTime: '2026-10-12T09:30:00+07:00' } },
+    { ...existing, transparency: 'transparent', end: {} },
+    { ...existing, start: { dateTime: '2026-10-12T09:30:00+07:00' }, end: {} },
   ])('does not mutate stale or nonconflicting selection %j', async (event) => {
     const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(event));
     vi.stubGlobal('fetch', fetchMock);
@@ -279,6 +364,62 @@ describe('Conditional conflict resolution', () => {
     await resolveCalendarConflict('access', reschedule);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[2][1]?.method).toBe('PATCH');
+  });
+
+  it('allows rescheduling across transparent and blocking timed events with end: {}', async () => {
+    const moved = { ...existing, start: { dateTime: reschedule.startDateTime }, end: { dateTime: reschedule.endDateTime }, etag: '"v2"' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(existing))
+      .mockResolvedValueOnce(page([
+        { id: 'free-empty', etag: '"f1"', transparency: 'transparent', start: { dateTime: '2026-10-12T11:15:00+07:00' }, end: {} },
+        { id: 'timed-empty', etag: '"t1"', status: 'confirmed', start: { dateTime: '2026-10-12T11:30:00+07:00' }, end: {} },
+      ]))
+      .mockResolvedValueOnce(Response.json(moved));
+    vi.stubGlobal('fetch', fetchMock);
+    await resolveCalendarConflict('access', reschedule);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1]?.method).toBe('PATCH');
+  });
+
+  it.each([
+    { id: 'allday-omitted', etag: '"a1"', summary: 'Nghỉ lễ', status: 'confirmed', endTimeUnspecified: true, start: { date: '2026-10-12' } },
+    { id: 'allday-empty-end', etag: '"a2"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date: '2026-10-12' }, end: {} },
+  ])('refuses rescheduling into a blocking all-day event %j', async (allDayEvent) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(existing))
+      .mockResolvedValueOnce(page([allDayEvent]));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(resolveCalendarConflict('access', reschedule)).rejects.toBeInstanceOf(CalendarOverlapError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { id: 'busy-1', etag: '"v1"', summary: 'Nghỉ lễ', status: 'confirmed', endTimeUnspecified: true, start: { date: '2026-10-12' } },
+    { id: 'busy-1', etag: '"v1"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date: '2026-10-12' }, end: {} },
+  ])('cancels and reschedules a blocking all-day conflict with omitted or empty end %j', async (allDayConflict) => {
+    const cancelMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(allDayConflict))
+      .mockResolvedValueOnce(page([allDayConflict]))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', cancelMock);
+    await resolveCalendarConflict('access', cancel);
+    expect(cancelMock).toHaveBeenCalledTimes(3);
+    expect(cancelMock.mock.calls[2][1]).toMatchObject({ method: 'DELETE', headers: { 'If-Match': allDayConflict.etag } });
+
+    const moved = { ...allDayConflict, etag: '"v2"', start: { dateTime: '2026-10-13T11:00:00+07:00' }, end: { dateTime: '2026-10-13T12:00:00+07:00' } };
+    const rescheduleMock = vi.fn()
+      .mockResolvedValueOnce(Response.json(allDayConflict))
+      .mockResolvedValueOnce(page([allDayConflict]))
+      .mockResolvedValueOnce(page([]))
+      .mockResolvedValueOnce(Response.json(moved));
+    vi.stubGlobal('fetch', rescheduleMock);
+    await resolveCalendarConflict('access', {
+      ...reschedule,
+      startDateTime: '2026-10-13T11:00:00+07:00',
+      endDateTime: '2026-10-13T12:00:00+07:00',
+    });
+    expect(rescheduleMock).toHaveBeenCalledTimes(4);
+    expect(rescheduleMock.mock.calls[3][1]).toMatchObject({ method: 'PATCH', headers: { 'If-Match': allDayConflict.etag } });
   });
 
   it.each([

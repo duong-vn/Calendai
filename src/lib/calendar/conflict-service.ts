@@ -15,7 +15,8 @@ const EventTimeSchema = z.object({
   date: DateSchema.optional(),
   dateTime: OffsetDateTimeSchema.optional(),
   timeZone: TimeZoneSchema.optional(),
-}).refine((time) => Boolean(time.date) !== Boolean(time.dateTime));
+}).refine((time) => !(time.date && time.dateTime));
+type EventTime = z.infer<typeof EventTimeSchema>;
 const GoogleEventSchema = z.object({
   id: EventIdSchema,
   summary: z.string().optional(),
@@ -91,9 +92,28 @@ function dayBoundary(date: string, timeZone: string, cache: Map<string, number>)
   return low;
 }
 
+function nextCalendarDate(date: string): string | undefined {
+  const next = new Date(Date.parse(`${date}T00:00:00Z`) + 86400000);
+  if (!Number.isFinite(next.getTime())) return undefined;
+  const formatted = next.toISOString().slice(0, 10);
+  return DateSchema.safeParse(formatted).success ? formatted : undefined;
+}
+
+function resolveEffectiveEnd(event: GoogleEvent): EventTime | undefined {
+  if (event.end?.date || event.end?.dateTime) return event.end;
+  if (event.start?.date) {
+    const nextDate = nextCalendarDate(event.start.date);
+    return nextDate ? { date: nextDate } : undefined;
+  }
+  if (event.start?.dateTime && (event.endTimeUnspecified || event.end !== undefined)) {
+    return event.start;
+  }
+  return undefined;
+}
+
 function conflictFromEvent(event: GoogleEvent, calendarTimeZone?: string, cache = new Map<string, number>()): CalendarConflict {
-  const effectiveEnd = event.end ?? (event.endTimeUnspecified && event.start?.dateTime ? event.start : undefined);
-  if (!event.start || !effectiveEnd || !event.etag) throw new CalendarLookupError();
+  const effectiveEnd = resolveEffectiveEnd(event);
+  if (!event.start || (!event.start.date && !event.start.dateTime) || !effectiveEnd || !event.etag) throw new CalendarLookupError();
   const isAllDay = Boolean(event.start.date);
   if (isAllDay !== Boolean(effectiveEnd.date)) throw new CalendarLookupError();
   const timeZone = event.start.timeZone ?? calendarTimeZone;
