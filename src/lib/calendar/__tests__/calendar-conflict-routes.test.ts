@@ -173,6 +173,138 @@ describe('Calendar conflict HTTP contracts', () => {
     expect(await resolveRes.json()).toEqual({ success: true });
   });
 
+  it('ignores non-blocking and blocking timed events with end: {} across conflicts, confirm, and resolve', async () => {
+    const eventsWithEmptyEnd = [
+      {
+        id: 'free-empty', etag: '"n1"', summary: 'Free reminder', status: 'confirmed',
+        transparency: 'transparent',
+        start: { dateTime: '2026-10-12T09:15:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'cancelled-empty', etag: '"n2"', summary: 'Cancelled', status: 'cancelled',
+        start: { dateTime: '2026-10-12T09:20:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'declined-empty', etag: '"n3"', summary: 'Declined', status: 'confirmed',
+        attendees: [{ self: true, responseStatus: 'declined' }],
+        start: { dateTime: '2026-10-12T09:25:00+07:00' },
+        end: {},
+      },
+      {
+        id: 'timed-empty', etag: '"t1"', summary: 'Deadline', status: 'confirmed',
+        start: { dateTime: '2026-10-12T09:30:00+07:00' },
+        end: {},
+      },
+    ];
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(page(eventsWithEmptyEnd)));
+    const conflictsRes = await conflicts(request(proposal));
+    expect(conflictsRes.status).toBe(200);
+    expect(await conflictsRes.json()).toEqual({ success: true, conflicts: [] });
+
+    const confirmFetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return Response.json({ ...JSON.parse(String(init.body)), id: 'created' });
+      if (url.includes('?')) return page(eventsWithEmptyEnd);
+      return Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal('fetch', confirmFetch);
+    const confirmRes = await confirm(request(proposal));
+    expect(confirmRes.status).toBe(200);
+    expect(confirmFetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+
+    const rescheduled = {
+      ...busy, etag: '"v2"',
+      start: { dateTime: '2026-10-12T11:00:00+07:00' },
+      end: { dateTime: '2026-10-12T12:00:00+07:00' },
+    };
+    const replacementSlotEvents = eventsWithEmptyEnd.map((item) => ({
+      ...item,
+      start: { dateTime: '2026-10-12T11:30:00+07:00' },
+    }));
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json(busy))
+      .mockResolvedValueOnce(page(replacementSlotEvents))
+      .mockResolvedValueOnce(Response.json(rescheduled)));
+    const resolveRes = await resolve(request({
+      ...mutation, action: 'reschedule',
+      startDateTime: '2026-10-12T11:00:00+07:00', endDateTime: '2026-10-12T12:00:00+07:00',
+    }));
+    expect(resolveRes.status).toBe(200);
+    expect(await resolveRes.json()).toEqual({ success: true });
+  });
+
+  it.each([
+    ['omitted end with endTimeUnspecified', { id: 'allday-1', etag: '"a1"', summary: 'Nghỉ lễ', status: 'confirmed', endTimeUnspecified: true, start: { date: '2026-10-12' } }],
+    ['omitted end without flag', { id: 'allday-2', etag: '"a2"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date: '2026-10-12' } }],
+    ['empty end object', { id: 'allday-3', etag: '"a3"', summary: 'Nghỉ lễ', status: 'confirmed', start: { date: '2026-10-12' }, end: {} }],
+  ])('detects 1-day conflict for all-day event with %s across conflicts, confirm, and resolve', async (_label, allDayEvent) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(page([allDayEvent])));
+    const conflictsRes = await conflicts(request(proposal));
+    expect(conflictsRes.status).toBe(200);
+    expect(await conflictsRes.json()).toEqual({
+      success: true,
+      conflicts: [{
+        id: allDayEvent.id,
+        etag: allDayEvent.etag,
+        summary: allDayEvent.summary,
+        start: '2026-10-11T17:00:00.000Z',
+        end: '2026-10-12T17:00:00.000Z',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        isAllDay: true,
+      }],
+    });
+
+    const confirmFetch = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.includes('?')) return page([allDayEvent]);
+      return Response.json({}, { status: 404 });
+    });
+    vi.stubGlobal('fetch', confirmFetch);
+    const confirmRes = await confirm(request(proposal));
+    expect(confirmRes.status).toBe(409);
+    expect(await confirmRes.json()).toMatchObject({
+      success: false,
+      code: 'CALENDAR_CONFLICT',
+      conflicts: [{ id: allDayEvent.id, isAllDay: true }],
+    });
+    expect(confirmFetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+
+    const resolveOverlapFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(busy))
+      .mockResolvedValueOnce(page([allDayEvent]));
+    vi.stubGlobal('fetch', resolveOverlapFetch);
+    const resolveOverlapRes = await resolve(request({
+      ...mutation, action: 'reschedule',
+      startDateTime: '2026-10-12T11:00:00+07:00', endDateTime: '2026-10-12T12:00:00+07:00',
+    }));
+    expect(resolveOverlapRes.status).toBe(409);
+    expect(await resolveOverlapRes.json()).toMatchObject({
+      success: false,
+      code: 'CALENDAR_CONFLICT',
+      conflicts: [{ id: allDayEvent.id, isAllDay: true }],
+    });
+    expect(resolveOverlapFetch.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+
+    const cancelAllDayFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(allDayEvent))
+      .mockResolvedValueOnce(page([allDayEvent]))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', cancelAllDayFetch);
+    const cancelRes = await resolve(request({
+      proposal,
+      eventId: allDayEvent.id,
+      etag: allDayEvent.etag,
+      action: 'cancel',
+    }));
+    expect(cancelRes.status).toBe(200);
+    expect(await cancelRes.json()).toEqual({ success: true });
+    expect(cancelAllDayFetch.mock.calls[2][1]).toMatchObject({
+      method: 'DELETE',
+      headers: { 'If-Match': allDayEvent.etag },
+    });
+  });
+
   it.each([
     {},
     { timeZone: 'Asia/Ho_Chi_Minh', items: [{ ...busy, etag: undefined }] },
