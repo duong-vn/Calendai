@@ -41,14 +41,18 @@ function parseEntry(value: unknown): HistoryEntry {
   return { id: value.id, title: value.title, updatedAt: value.updatedAt };
 }
 
+function isToolInvocation(tool: unknown): boolean {
+  return isRecord(tool) && typeof tool.toolCallId === 'string' && typeof tool.toolName === 'string' &&
+    (tool.state === 'partial-call' || tool.state === 'call' || tool.state === 'result') &&
+    (tool.state === 'partial-call' || 'args' in tool) &&
+    (tool.state !== 'result' || 'result' in tool) &&
+    (tool.step === undefined || (typeof tool.step === 'number' && Number.isFinite(tool.step)));
+}
+
 function isMessage(value: unknown): value is Message {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.content !== 'string' ||
       (value.role !== 'assistant' && value.role !== 'user')) return false;
-  return value.toolInvocations === undefined || (Array.isArray(value.toolInvocations) && value.toolInvocations.every(tool =>
-    isRecord(tool) && typeof tool.toolCallId === 'string' && typeof tool.toolName === 'string' &&
-    (tool.state === 'partial-call' || tool.state === 'call' || tool.state === 'result') &&
-    'args' in tool && (tool.state !== 'result' || 'result' in tool) &&
-    (tool.step === undefined || (typeof tool.step === 'number' && Number.isFinite(tool.step)))));
+  return value.toolInvocations === undefined || (Array.isArray(value.toolInvocations) && value.toolInvocations.every(isToolInvocation));
 }
 
 function parseConversation(value: unknown): ChatSession {
@@ -111,7 +115,8 @@ export async function saveConversation(userId: string | null, session: ChatSessi
   // Capture this stream snapshot before waiting for earlier operations.
   const entry = parseEntry(session);
   const value = JSON.stringify(session);
-  const empty = session.messages.length === 0;
+  const parsed = parseConversation(JSON.parse(value));
+  const empty = parsed.messages.length === 0;
   return serialize(userId, async () => {
     const index = await readIndex(userId);
     if (empty) return index;

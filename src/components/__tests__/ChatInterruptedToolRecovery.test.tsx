@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { simulateReadableStream } from 'ai';
+import { formatDataStreamPart, simulateReadableStream } from 'ai';
 import { MockLanguageModelV1 } from 'ai/test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Home from '@/app/page';
@@ -144,5 +144,83 @@ describe('End-to-end Web recovery after interrupted tool invocations', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Thử lại' })).not.toBeInTheDocument();
     });
+  });
+
+  it('recovers via real POST /api/chat after stream drops on tool_call_streaming_start without args', async () => {
+    let chatCallCount = 0;
+    const chatStatuses: number[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url === '/api/chat' || url.endsWith('/api/chat')) {
+          chatCallCount += 1;
+          if (chatCallCount === 1) {
+            const encoder = new TextEncoder();
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  encoder.encode(
+                    formatDataStreamPart('tool_call_streaming_start', {
+                      toolCallId: 'tc-partial-web-1',
+                      toolName: 'proposeMeeting',
+                    })
+                  )
+                );
+                controller.enqueue(
+                  encoder.encode(
+                    formatDataStreamPart('tool_call_delta', {
+                      toolCallId: 'tc-partial-web-1',
+                      argsTextDelta: '  ',
+                    })
+                  )
+                );
+                controller.close();
+              },
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            });
+          }
+
+          const response = await POST(
+            new Request('https://calendai.tduong.online/api/chat', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Origin: 'https://calendai.tduong.online',
+                'Sec-Fetch-Site': 'same-origin',
+              },
+              body: init?.body,
+              signal: init?.signal,
+            })
+          );
+          chatStatuses.push(response.status);
+          return response;
+        }
+        return Response.json({ authenticated: false, user: null, isConfigured: true });
+      })
+    );
+
+    render(<Home />);
+
+    const input = await screen.findByPlaceholderText(
+      'Đặt lịch hẹn (VD: Họp dự án sáng mai 9h có Google Meet...)'
+    );
+    fireEvent.change(input, { target: { value: 'Đặt lịch họp sáng mai 9h' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByText('Chưa hoàn tất tạo bản thảo cuộc họp.')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Đang chuẩn bị thẻ xem trước Google Calendar...')
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Tiếp tục đặt lịch giúp mình nhé' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByText('Phản hồi tiếp theo thành công!')).toBeInTheDocument();
+    expect(chatStatuses).toEqual([200]);
   });
 });

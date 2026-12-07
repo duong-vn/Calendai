@@ -289,4 +289,141 @@ describe('POST /api/chat recovery after interrupted AI tool invocations (real AI
     expect(response.status).toBe(200);
     expect(await response.text()).toContain('Đã tiếp tục hội thoại bình thường.');
   });
+
+  it('accepts partial-call invocations with omitted or non-object args, strips them, and preserves completed results and text', async () => {
+    let capturedPrompt: Parameters<MockLanguageModelV1['doStream']>[0]['prompt'] | undefined;
+    mocks.chatModel.mockReturnValue(
+      createMockModel((options) => {
+        capturedPrompt = options.prompt;
+      })
+    );
+
+    const completedTool = {
+      state: 'result' as const,
+      step: 0,
+      toolCallId: 'done-partial-recovery',
+      toolName: 'proposeMeeting',
+      args: { summary: 'Họp Sprint' },
+      result: {
+        proposalId: 'prop-done',
+        summary: 'Họp Sprint',
+        startDateTime: '2026-11-25T09:00:00+07:00',
+        endDateTime: '2026-11-25T10:00:00+07:00',
+        timeZone: 'Asia/Ho_Chi_Minh',
+        attendees: [],
+        createMeet: true,
+      },
+    };
+
+    const omittedArgsPartial = JSON.parse(
+      JSON.stringify({
+        state: 'partial-call',
+        step: 1,
+        toolCallId: 'partial-omitted-1',
+        toolName: 'proposeMeeting',
+        args: undefined,
+      })
+    );
+
+    const nonObjectArgsPartials = [null, '{"summary"', 42, []].map((badArgs, idx) => ({
+      state: 'partial-call' as const,
+      step: 1,
+      toolCallId: `partial-nonobj-${idx}`,
+      toolName: 'listUpcomingEvents',
+      args: badArgs,
+    }));
+
+    const response = await POST(
+      chatRequest([
+        {
+          role: 'user',
+          content: 'Lên lịch họp và kiểm tra lịch',
+          parts: [{ type: 'text', text: 'Lên lịch họp và kiểm tra lịch' }],
+        },
+        {
+          role: 'assistant',
+          content: '',
+          toolInvocations: [omittedArgsPartial],
+          parts: [
+            { type: 'step-start' },
+            { type: 'tool-invocation', toolInvocation: omittedArgsPartial },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: 'Đang kiểm tra bước tiếp theo.',
+          toolInvocations: [completedTool, ...nonObjectArgsPartials],
+          parts: [
+            { type: 'step-start' },
+            { type: 'tool-invocation', toolInvocation: completedTool },
+            { type: 'step-start' },
+            { type: 'text', text: 'Đang kiểm tra bước tiếp theo.' },
+            ...nonObjectArgsPartials.map((toolInvocation) => ({
+              type: 'tool-invocation' as const,
+              toolInvocation,
+            })),
+          ],
+        },
+        {
+          role: 'user',
+          content: 'Tiếp tục nhé',
+          parts: [{ type: 'text', text: 'Tiếp tục nhé' }],
+        },
+      ])
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('Đã tiếp tục hội thoại bình thường.');
+    expect(capturedPrompt).toBeDefined();
+
+    const toolCallParts = capturedPrompt!
+      .filter((msg) => msg.role === 'assistant')
+      .flatMap((msg) => msg.content)
+      .filter((part) => part.type === 'tool-call');
+    expect(toolCallParts.map((part) => part.toolCallId)).toEqual(['done-partial-recovery']);
+
+    const assistantTexts = capturedPrompt!
+      .filter((msg) => msg.role === 'assistant')
+      .flatMap((msg) => msg.content)
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text);
+    expect(assistantTexts).toContain('Đang kiểm tra bước tiếp theo.');
+  });
+
+  it.each([
+    {
+      label: 'result without args in toolInvocations',
+      toolInvocation: { state: 'result', toolCallId: 'r-1', toolName: 'proposeMeeting', result: {} },
+    },
+    {
+      label: 'result with null args',
+      toolInvocation: { state: 'result', toolCallId: 'r-2', toolName: 'proposeMeeting', args: null, result: {} },
+    },
+    {
+      label: 'result with string args',
+      toolInvocation: { state: 'result', toolCallId: 'r-3', toolName: 'proposeMeeting', args: 'bad', result: {} },
+    },
+    {
+      label: 'result with array args',
+      toolInvocation: { state: 'result', toolCallId: 'r-4', toolName: 'proposeMeeting', args: [], result: {} },
+    },
+    {
+      label: 'call without args',
+      toolInvocation: { state: 'call', toolCallId: 'c-1', toolName: 'proposeMeeting' },
+    },
+  ])('still rejects HTTP 400 for $label', async ({ toolInvocation }) => {
+    const response = await POST(
+      chatRequest([
+        {
+          role: 'assistant',
+          content: '',
+          toolInvocations: [toolInvocation],
+          parts: [{ type: 'tool-invocation', toolInvocation }],
+        },
+      ])
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'Định dạng messages không hợp lệ' });
+  });
 });

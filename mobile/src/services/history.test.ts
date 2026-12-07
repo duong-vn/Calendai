@@ -215,6 +215,98 @@ it('rejects invalid loaded tool invocations instead of passing them to the UI', 
   await expect(loadConversation('bad-blob', session.id)).rejects.toThrow();
 });
 
+it('saves and reloads partial-call tool invocations when args is undefined or non-object, including stored v2 and v1 blobs', async () => {
+  const partialWithoutArgs = {
+    state: 'partial-call' as const,
+    step: 0,
+    toolCallId: 'tc-partial-undef',
+    toolName: 'proposeMeeting',
+    args: undefined,
+  };
+  const partialWithNonObjectArgs = [null, '{"summary"', []].map((badArgs, idx) => ({
+    state: 'partial-call' as const,
+    step: 0,
+    toolCallId: `tc-partial-nonobj-${idx}`,
+    toolName: 'listUpcomingEvents',
+    args: badArgs,
+  }));
+
+  const session: ChatSession = {
+    ...newConversation(),
+    id: 'partial-session',
+    title: 'Đặt lịch dở dang',
+    updatedAt: 2000,
+    messages: [
+      { id: 'u1', role: 'user', content: 'Đặt lịch họp sáng mai' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        toolInvocations: [partialWithoutArgs, ...partialWithNonObjectArgs],
+      },
+    ],
+  };
+
+  await saveConversation('partial-user', session);
+  const restored = await loadConversation('partial-user', session.id);
+  expect(restored.messages[1].toolInvocations?.[0]).not.toHaveProperty('args');
+  expect(restored).toEqual(JSON.parse(JSON.stringify(session)));
+
+  // Pre-existing v2 blob without 'args' key on partial-call
+  const rawWithoutArgs = {
+    ...session,
+    id: 'existing-v2-partial',
+    messages: [
+      { id: 'u1', role: 'user', content: 'Xem lịch' },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: '',
+        toolInvocations: [{ state: 'partial-call', toolCallId: 'tc-v2', toolName: 'listUpcomingEvents' }],
+      },
+    ],
+  };
+  await AsyncStorage.setItem(indexKey('pre-v2'), JSON.stringify([{ id: rawWithoutArgs.id, title: rawWithoutArgs.title, updatedAt: rawWithoutArgs.updatedAt }]));
+  await AsyncStorage.setItem(sessionKey('pre-v2', rawWithoutArgs.id), JSON.stringify(rawWithoutArgs));
+  expect(await loadConversation('pre-v2', rawWithoutArgs.id)).toEqual(rawWithoutArgs);
+
+  // Legacy v1 backup without 'args' key on partial-call
+  const rawLegacy = { ...rawWithoutArgs, id: 'legacy-v1-partial' };
+  await AsyncStorage.setItem(historyKey('pre-v1'), JSON.stringify([rawLegacy]));
+  expect(await loadHistory('pre-v1')).toEqual([{ id: rawLegacy.id, title: rawLegacy.title, updatedAt: rawLegacy.updatedAt }]);
+  expect(await loadConversation('pre-v1', rawLegacy.id)).toEqual(rawLegacy);
+});
+
+it.each([
+  {
+    label: 'result missing result',
+    messages: [{ id: 'a', role: 'assistant' as const, content: '', toolInvocations: [{ state: 'result' as const, toolCallId: 't1', toolName: 'proposeMeeting', args: {} }] }],
+  },
+  {
+    label: 'result missing args',
+    messages: [{ id: 'a', role: 'assistant' as const, content: '', toolInvocations: [{ state: 'result' as const, toolCallId: 't2', toolName: 'proposeMeeting', result: {} }] }],
+  },
+  {
+    label: 'call missing args',
+    messages: [{ id: 'a', role: 'assistant' as const, content: '', toolInvocations: [{ state: 'call' as const, toolCallId: 't3', toolName: 'proposeMeeting' }] }],
+  },
+  {
+    label: 'invalid role/content',
+    messages: [{ id: 'u', role: 'system' as unknown as 'user', content: 123 as unknown as string }],
+  },
+])('rejects invalid sessions on saveConversation without writing to AsyncStorage ($label)', async ({ messages }) => {
+  await saveConversation('strict-rw', conversation('valid'));
+  jest.clearAllMocks();
+
+  const invalidSession = { ...conversation('bad'), messages } as unknown as ChatSession;
+  await expect(saveConversation('strict-rw', invalidSession)).rejects.toThrow();
+  expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+
+  // Also ensure loadConversation continues to reject call/result without required fields
+  await AsyncStorage.setItem(sessionKey('strict-rw', 'valid'), JSON.stringify({ ...conversation('valid'), messages }));
+  await expect(loadConversation('strict-rw', 'valid')).rejects.toThrow();
+});
+
 it('rejects malformed v2 indexes without falling back to legacy or overwriting data', async () => {
   await AsyncStorage.setItem(historyKey('bad-index'), JSON.stringify([conversation()]));
   await AsyncStorage.setItem(indexKey('bad-index'), '{');
