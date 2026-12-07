@@ -10,16 +10,25 @@ import { isBearerSessionRequest } from '@/lib/calendar/calendar-auth';
 import { checkChatRateLimit } from '@/lib/chat/rate-limit';
 import { getServerEnv } from '@/lib/env';
 
-const ToolCallSchema = z.object({
+const ToolCallBaseSchema = z.object({
   toolCallId: z.string(),
   toolName: z.string(),
-  args: z.record(z.unknown()),
   step: z.number().int().nonnegative().optional(),
 });
+const ToolCallSchema = ToolCallBaseSchema.extend({
+  args: z.record(z.unknown()),
+});
+const CompletedToolInvocationSchema = ToolCallSchema.extend({
+  state: z.literal('result'),
+  result: z.unknown(),
+});
 const ToolInvocationSchema = z.discriminatedUnion('state', [
-  ToolCallSchema.extend({ state: z.literal('partial-call') }),
+  ToolCallBaseSchema.extend({
+    state: z.literal('partial-call'),
+    args: z.unknown().optional(),
+  }),
   ToolCallSchema.extend({ state: z.literal('call') }),
-  ToolCallSchema.extend({ state: z.literal('result'), result: z.unknown() }),
+  CompletedToolInvocationSchema,
 ]);
 const MessagePartSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string() }),
@@ -238,7 +247,7 @@ async function readChunkWithTimeout(
 async function runModelStream(
   modelId: string,
   system: string,
-  messages: ChatMessageInput[],
+  messages: SanitizedChatMessage[],
   tools: ReturnType<typeof createCalendarTools>,
   abortSignal: AbortSignal
 ): Promise<Response> {
@@ -425,9 +434,28 @@ async function runModelStream(
   });
 }
 
+type CompletedToolInvocation = z.infer<typeof CompletedToolInvocationSchema>;
 type ChatMessageInput = z.infer<typeof ChatRequestSchema>['messages'][number];
+type ChatMessagePart = NonNullable<ChatMessageInput['parts']>[number];
+type SanitizedMessagePart =
+  | Exclude<ChatMessagePart, { type: 'tool-invocation' }>
+  | { type: 'tool-invocation'; toolInvocation: CompletedToolInvocation };
+type SanitizedChatMessage = Omit<ChatMessageInput, 'toolInvocations' | 'parts'> & {
+  toolInvocations?: CompletedToolInvocation[];
+  parts?: SanitizedMessagePart[];
+};
 
-function hasRenderableAssistantPart(parts: NonNullable<ChatMessageInput['parts']>): boolean {
+function isCompletedToolInvocation(
+  tool: z.infer<typeof ToolInvocationSchema>
+): tool is CompletedToolInvocation {
+  return tool.state === 'result';
+}
+
+function isSanitizedMessagePart(part: ChatMessagePart): part is SanitizedMessagePart {
+  return part.type !== 'tool-invocation' || isCompletedToolInvocation(part.toolInvocation);
+}
+
+function hasRenderableAssistantPart(parts: SanitizedMessagePart[]): boolean {
   return parts.some(
     (part) =>
       (part.type === 'text' && part.text.length > 0) ||
@@ -436,31 +464,38 @@ function hasRenderableAssistantPart(parts: NonNullable<ChatMessageInput['parts']
   );
 }
 
-function sanitizeMessagesForStream(messages: ChatMessageInput[]): ChatMessageInput[] {
-  const sanitized: ChatMessageInput[] = [];
+function sanitizeMessagesForStream(messages: ChatMessageInput[]): SanitizedChatMessage[] {
+  const sanitized: SanitizedChatMessage[] = [];
 
   for (const message of messages) {
+    const completedTools = message.toolInvocations?.filter(isCompletedToolInvocation);
+    const filteredParts = message.parts?.filter(isSanitizedMessagePart);
+
     if (message.role !== 'assistant') {
-      sanitized.push(message);
+      sanitized.push({
+        role: message.role,
+        content: message.content,
+        ...(completedTools ? { toolInvocations: completedTools } : {}),
+        ...(filteredParts ? { parts: filteredParts } : {}),
+      });
       continue;
     }
 
     const hasIncompleteTool =
-      message.toolInvocations?.some((tool) => tool.state !== 'result') ?? false;
+      message.toolInvocations?.some((tool) => !isCompletedToolInvocation(tool)) ?? false;
     const hasIncompletePart =
-      message.parts?.some(
-        (part) => part.type === 'tool-invocation' && part.toolInvocation.state !== 'result'
-      ) ?? false;
+      message.parts?.some((part) => !isSanitizedMessagePart(part)) ?? false;
 
     if (!hasIncompleteTool && !hasIncompletePart) {
-      sanitized.push(message);
+      sanitized.push({
+        role: message.role,
+        content: message.content,
+        ...(completedTools ? { toolInvocations: completedTools } : {}),
+        ...(filteredParts ? { parts: filteredParts } : {}),
+      });
       continue;
     }
 
-    const completedTools = message.toolInvocations?.filter((tool) => tool.state === 'result');
-    const filteredParts = message.parts?.filter(
-      (part) => part.type !== 'tool-invocation' || part.toolInvocation.state === 'result'
-    );
     const nextToolInvocations =
       completedTools && completedTools.length > 0 ? completedTools : undefined;
     const nextParts =

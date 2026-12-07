@@ -655,4 +655,109 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       await flush(4);
     }
   });
+
+  it('recovers from an interrupted tool_call_streaming_start without args across unmount/remount and follow-up chat', async () => {
+    let chatCallCount = 0;
+    jest.mocked(expoFetch).mockImplementation(async (url) => {
+      if (url === `${API_ORIGIN}/api/chat`) {
+        chatCallCount += 1;
+        if (chatCallCount === 1) {
+          return dataStreamResponse([
+            formatDataStreamPart('tool_call_streaming_start', {
+              toolCallId: 'tc-partial-mob-1',
+              toolName: 'proposeMeeting',
+            }),
+            formatDataStreamPart('tool_call_delta', {
+              toolCallId: 'tc-partial-mob-1',
+              argsTextDelta: '  ',
+            }),
+          ]);
+        }
+        return dataStreamResponse([
+          formatDataStreamPart('text', 'Đã tiếp tục cuộc trò chuyện trên Mobile.'),
+          formatDataStreamPart('finish_message', { finishReason: 'stop' }),
+        ]);
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+
+    let tree: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<App />);
+      });
+      await flush();
+
+      const input = () =>
+        tree!.root
+          .findAllByType(TextInput)
+          .find((node) => node.props.accessibilityLabel === 'Tin nhắn cho Calendai')!;
+      const sendButton = () =>
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Gửi tin nhắn')!;
+
+      act(() => {
+        input().props.onChangeText('Đặt lịch họp sáng mai 9h');
+      });
+      await act(async () => {
+        sendButton().props.onPress();
+      });
+      await flush();
+
+      await waitFor(() => {
+        expect(collectText(tree!)).toContain('Chưa hoàn tất tạo bản thảo cuộc họp.');
+      });
+
+      // Unmount triggers stop() + persist() to AsyncStorage
+      act(() => tree!.unmount());
+      tree = undefined;
+      await flush(12);
+
+      // Verify AsyncStorage actually contains the persisted partial-call without args
+      const allKeys = await AsyncStorage.getAllKeys();
+      const sessionStorageKey = allKeys.find((k) => k.includes(':session:'));
+      expect(sessionStorageKey).toBeDefined();
+      const persistedRaw = await AsyncStorage.getItem(sessionStorageKey!);
+      expect(persistedRaw).not.toBeNull();
+      const persistedSession = JSON.parse(persistedRaw!);
+      const persistedTool = persistedSession.messages?.[1]?.toolInvocations?.[0];
+      expect(persistedTool).toMatchObject({
+        state: 'partial-call',
+        toolCallId: 'tc-partial-mob-1',
+        toolName: 'proposeMeeting',
+      });
+      expect('args' in persistedTool).toBe(false);
+
+      // Remount <App /> and restoreHistory()
+      await act(async () => {
+        tree = create(<App />);
+      });
+      await flush();
+
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).not.toContain('Không đọc được lịch sử. Dữ liệu cũ được giữ nguyên; hãy thử đọc lại.');
+        expect(rendered).toContain('Chưa hoàn tất tạo bản thảo cuộc họp.');
+      });
+
+      // Follow-up message continues normally
+      act(() => {
+        input().props.onChangeText('Thử lại giúp mình nhé');
+      });
+      await act(async () => {
+        sendButton().props.onPress();
+      });
+      await flush();
+
+      await waitFor(() => {
+        expect(collectText(tree!)).toContain('Đã tiếp tục cuộc trò chuyện trên Mobile.');
+      });
+    } finally {
+      if (tree) {
+        act(() => tree!.unmount());
+      }
+      await flush(4);
+    }
+  });
 });
