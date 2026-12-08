@@ -296,3 +296,29 @@ export function deleteSessionById(sessionId: string, scope?: string | null): {
 
   return { remainingSessions: sessions, newActiveId };
 }
+
+/**
+ * Removes an empty transient session without switching the active session to
+ * another conversation, and clears legacy single-session keys when needed so
+ * rejected unsaved turns cannot resurrect on reload.
+ */
+export function discardSessionIfEmpty(sessionId: string, scope?: string | null): void {
+  if (typeof window === 'undefined') return;
+  const keys = getStorageKeys(scope);
+  const remaining = loadAllSessions(scope).filter((s) => s.id !== sessionId);
+  saveSessionsList(remaining, scope);
+
+  if (getActiveSessionId(scope) === sessionId || remaining.length === 0) {
+    try {
+      if (remaining.length === 0) {
+        localStorage.removeItem(keys.ACTIVE_ID);
+      } else {
+        setActiveSessionId(remaining[0].id, scope);
+      }
+      localStorage.removeItem(keys.LEGACY_MESSAGES);
+      localStorage.removeItem(keys.LEGACY_EVENTS);
+    } catch {
+      // Ignore
+    }
+  }
+}

@@ -363,7 +363,39 @@ describe('ChatInterface Component UX & States', () => {
     render(<ChatInterface isAuthenticated={true} />);
 
     expect(screen.queryByRole('button', { name: /Chọn mô hình AI/ })).not.toBeInTheDocument();
-    expect(mockUseChat).toHaveBeenCalledWith({ api: '/api/chat' });
+    expect(mockUseChat).toHaveBeenCalledWith(expect.objectContaining({ api: '/api/chat' }));
+    expect(mockUseChat.mock.calls[0]?.[0]).not.toHaveProperty('body');
+  });
+
+  it('keeps onResponse and onError callbacks referentially stable across input and callback prop changes', () => {
+    const baseReturn = {
+      messages: [{ id: '1', role: 'user', content: 'Xin chào' }],
+      input: '',
+      handleInputChange: vi.fn(),
+      handleSubmit: vi.fn(),
+      isLoading: false,
+      error: undefined,
+      reload: vi.fn(),
+      setInput: vi.fn(),
+      setMessages: vi.fn(),
+    };
+    mockUseChat.mockReturnValue(baseReturn);
+
+    const { rerender } = render(<ChatInterface isAuthenticated={true} onSessionsChange={() => {}} />);
+    const firstOptions = mockUseChat.mock.calls.at(-1)?.[0] as {
+      onResponse?: unknown;
+      onError?: unknown;
+    };
+
+    mockUseChat.mockReturnValue({ ...baseReturn, input: 'Đang gõ thêm' });
+    rerender(<ChatInterface isAuthenticated={true} onSessionsChange={() => {}} />);
+    const secondOptions = mockUseChat.mock.calls.at(-1)?.[0] as {
+      onResponse?: unknown;
+      onError?: unknown;
+    };
+
+    expect(secondOptions.onResponse).toBe(firstOptions.onResponse);
+    expect(secondOptions.onError).toBe(firstOptions.onError);
   });
 
   it('shows tool loading spinners only while the last message is actively streaming, and shows incomplete Vietnamese notice once stopped or reloaded from localStorage', () => {

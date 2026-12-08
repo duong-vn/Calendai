@@ -9,7 +9,7 @@ import type { Message } from 'ai';
 import { CalendarDays, Check, ChevronRight, Clock3, HelpCircle, LogIn, LogOut, Menu, Moon, Plus, Settings2, Sparkles, Sun, Trash2, X } from 'lucide-react-native';
 import { Action, Copy, IconButton, mono, palettes, Panel, ThemeContext, useTheme } from './src/theme';
 import { authClient, signInGoogle, signOutGoogle } from './src/services/auth';
-import { API_ORIGIN, nativeFetch } from './src/services/transport';
+import { API_ORIGIN, formatChatErrorMessage, nativeFetch } from './src/services/transport';
 import { mobileApi } from './src/services/api';
 import { loadHistory, loadConversation, newConversation, saveConversation, deleteConversation as deleteHistoryConversation, type HistoryEntry } from './src/services/history';
 import { openLink } from './src/services/links';
@@ -324,7 +324,7 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
     sendGuard.current = true; setLocalError(''); setInput('');
     try { await append({ role: 'user', content }); }
     catch (err) {
-      if (mounted.current) setLocalError(err instanceof Error ? err.message : 'Chưa gửi được tin nhắn. Bạn có thể thử lại.');
+      if (mounted.current) setLocalError(formatChatErrorMessage(err, 'Chưa gửi được tin nhắn. Bạn có thể thử lại.'));
     }
     finally { sendGuard.current = false; }
   };
@@ -388,9 +388,9 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
       {isLoading && <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}><ActivityIndicator color={colors.accent} /><Copy style={{ color: colors.muted }}>Calendai đang suy nghĩ…</Copy></View>}
       {Boolean(error || localError) && <Panel style={{ gap: 12 }}>
         <Copy accessibilityRole="alert" style={{ color: colors.danger }}>
-          {localError || (error instanceof Error ? error.message : String(error)) || 'Chưa nhận được phản hồi. Kiểm tra kết nối hoặc đăng nhập lại, rồi thử lại.'}
+          {formatChatErrorMessage(localError || error)}
         </Copy>
-        <Action label="Thử lại phản hồi" disabled={isLoading} onPress={() => { setLocalError(''); void reload().catch(err => setLocalError(err instanceof Error ? err.message : 'Vẫn chưa nhận được phản hồi. Vui lòng thử lại sau.')); }} />
+        <Action label="Thử lại phản hồi" disabled={isLoading} onPress={() => { setLocalError(''); void reload().catch(err => setLocalError(formatChatErrorMessage(err, 'Vẫn chưa nhận được phản hồi. Vui lòng thử lại sau.'))); }} />
       </Panel>}
       </>} />
     <VoiceAssistantBar value={input} onChange={setInput} onSend={() => { void send(); }} isLoading={isLoading} disabled={false} onStop={stop} voiceEnabled={!blocked} />

@@ -33,6 +33,7 @@ import {
 import {
   type ChatSession,
   deriveSessionTitle,
+  discardSessionIfEmpty,
   generateSessionId,
   getActiveSessionId,
   loadAllSessions,
@@ -44,6 +45,11 @@ import {
   type SessionConfirmationChangedDetail,
   setActiveSessionId,
 } from '@/lib/chat/session-storage';
+import {
+  MAX_CHAT_MESSAGE_LENGTH,
+  MAX_CHAT_MESSAGES,
+  formatChatErrorMessage,
+} from '@/lib/chat/errors';
 import { EventCreatedCard } from './EventCreatedCard';
 import {
   MeetingPreviewCard,
@@ -573,6 +579,98 @@ export function ChatInterface({
     confirmedEvents: Record<string, { event: CalendarEventResult; isMock?: boolean }>;
   } | null>(null);
   const wasPersistedRef = useRef(false);
+  const propActiveSessionIdRef = useRef(propActiveSessionId);
+  propActiveSessionIdRef.current = propActiveSessionId;
+  const onSessionsChangeRef = useRef(onSessionsChange);
+  onSessionsChangeRef.current = onSessionsChange;
+  const historyScopeRef = useRef(historyScope);
+  historyScopeRef.current = historyScope;
+  const lastResponseStatusRef = useRef<number | null>(null);
+  const [lastErrorStatus, setLastErrorStatus] = useState<number | null>(null);
+  const pendingRollbackRef = useRef<{
+    sessionId: string;
+    historyScope: string;
+    previousMessages: Message[];
+    wasPersistedBefore: boolean;
+  } | null>(null);
+  const messagesRef = useRef<Message[]>([]);
+  const confirmedEventsRef = useRef<
+    Record<string, { event: CalendarEventResult; isMock?: boolean }>
+  >({});
+  const setMessagesRef = useRef<((messages: Message[]) => void) | undefined>(undefined);
+
+  const handleChatResponse = useCallback((response: Response) => {
+    lastResponseStatusRef.current = response.status;
+  }, []);
+
+  const handleChatError = useCallback(() => {
+    const status = lastResponseStatusRef.current;
+    setLastErrorStatus(status);
+    const pending = pendingRollbackRef.current;
+    pendingRollbackRef.current = null;
+
+    if (status !== 400 && status !== 413) {
+      return;
+    }
+    if (
+      pending &&
+      (pending.sessionId !== currentSessionIdRef.current ||
+        pending.historyScope !== historyScopeRef.current)
+    ) {
+      return;
+    }
+
+    const currentMessages = messagesRef.current;
+    let nextMessages: Message[] | null = null;
+    if (pending) {
+      nextMessages = pending.previousMessages;
+    } else if (
+      currentMessages.length > 0 &&
+      currentMessages[currentMessages.length - 1]?.role === 'user'
+    ) {
+      nextMessages = currentMessages.slice(0, -1);
+    }
+
+    if (nextMessages === null) return;
+    if (typeof setMessagesRef.current === 'function') {
+      setMessagesRef.current(nextMessages);
+    }
+
+    if (
+      nextMessages.length === 0 &&
+      Object.keys(confirmedEventsRef.current).length === 0
+    ) {
+      const targetScope = pending?.historyScope ?? historyScopeRef.current;
+      const targetSessionId = pending?.sessionId ?? currentSessionIdRef.current;
+      const allSessions = loadAllSessions(targetScope);
+      const existing = allSessions.find((s) => s.id === targetSessionId);
+      const shouldResetInPlace =
+        Boolean(existing) &&
+        (Boolean(pending?.wasPersistedBefore) ||
+          propActiveSessionIdRef.current === targetSessionId ||
+          allSessions.length > 1);
+
+      if (existing && shouldResetInPlace) {
+        saveCurrentSession(
+          {
+            ...existing,
+            title: 'Cuộc trò chuyện mới',
+            messages: [],
+            updatedAt: Date.now(),
+          },
+          targetScope,
+          { activate: getActiveSessionId(targetScope) === targetSessionId }
+        );
+        onSessionsChangeRef.current?.();
+      } else {
+        discardSessionIfEmpty(targetSessionId, targetScope);
+        wasPersistedRef.current = false;
+        hydratedSessionKeyRef.current = null;
+        pendingHydrateSyncRef.current = null;
+        onSessionsChangeRef.current?.();
+      }
+    }
+  }, []);
 
   const {
     messages,
@@ -587,7 +685,11 @@ export function ChatInterface({
     stop,
   } = useChat({
     api: '/api/chat',
+    onResponse: handleChatResponse,
+    onError: handleChatError,
   });
+  messagesRef.current = messages;
+  setMessagesRef.current = setMessages;
   const stopRef = useRef(stop);
   stopRef.current = stop;
   const prevHistoryScopeRef = useRef(historyScope);
@@ -601,8 +703,17 @@ export function ChatInterface({
   const [confirmedEvents, setConfirmedEvents] = useState<
     Record<string, { event: CalendarEventResult; isMock?: boolean }>
   >({});
+  confirmedEventsRef.current = confirmedEvents;
 
   const [confirmationPayloads, setConfirmationPayloads] = useState<Record<string, MeetingConfirmationPayload>>({});
+
+  const isInputTooLong = input.length > MAX_CHAT_MESSAGE_LENGTH;
+  const isConversationAtMessageLimit = messages.length >= MAX_CHAT_MESSAGES;
+  const inputLimitError = isInputTooLong
+    ? `Tin nhắn vượt quá giới hạn 30.000 ký tự (${input.length}/30.000). Vui lòng rút gọn trước khi gửi.`
+    : isConversationAtMessageLimit
+      ? 'Hội thoại đã đạt giới hạn tối đa 200 tin nhắn. Vui lòng làm mới hội thoại để tiếp tục.'
+      : null;
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -619,29 +730,64 @@ export function ChatInterface({
     adjustTextareaHeight();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if (!isLoading && input.trim()) {
-        cancelVoiceRecognition();
-        const fakeEvent = {
-          preventDefault: () => {},
-        } as unknown as React.FormEvent<HTMLFormElement>;
-        handleSubmit(fakeEvent);
-        if (textareaRef.current) {
-          textareaRef.current.style.height = 'auto';
-        }
-      }
+  const submitUserMessage = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (isLoading || !input.trim() || isInputTooLong || isConversationAtMessageLimit) {
+      return;
     }
-  };
-
-  const onFormSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     cancelVoiceRecognition();
+    const existingInStorage = loadAllSessions(historyScope).some(
+      (s) => s.id === currentSessionId
+    );
+    pendingRollbackRef.current = {
+      sessionId: currentSessionId,
+      historyScope,
+      previousMessages: messages,
+      wasPersistedBefore: existingInStorage,
+    };
+    lastResponseStatusRef.current = null;
+    setLastErrorStatus(null);
     handleSubmit(e);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
   };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const fakeEvent = {
+        preventDefault: () => {},
+      } as unknown as React.FormEvent<HTMLFormElement>;
+      submitUserMessage(fakeEvent);
+    }
+  };
+
+  const onFormSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    submitUserMessage(e);
+  };
+
+  const handleReload = useCallback(() => {
+    const currentMessages = messagesRef.current;
+    const lastMessage = currentMessages[currentMessages.length - 1];
+    const previousMessages =
+      lastMessage?.role === 'user' ? currentMessages.slice(0, -1) : currentMessages;
+    const existingInStorage = loadAllSessions(historyScopeRef.current).some(
+      (s) => s.id === currentSessionIdRef.current
+    );
+    pendingRollbackRef.current = {
+      sessionId: currentSessionIdRef.current,
+      historyScope: historyScopeRef.current,
+      previousMessages,
+      wasPersistedBefore:
+        existingInStorage &&
+        (previousMessages.length > 0 ||
+          propActiveSessionIdRef.current === currentSessionIdRef.current),
+    };
+    lastResponseStatusRef.current = null;
+    setLastErrorStatus(null);
+    reload();
+  }, [reload]);
 
   const [isListening, setIsListening] = useState(false);
   const [isSpeechSupported, setIsSpeechSupported] = useState(false);
@@ -1082,7 +1228,7 @@ export function ChatInterface({
                   onSubmitPayload={handleSubmitPayload}
                   onConfirmSuccess={handleConfirmSuccess}
                   onEditRequest={handleEditRequest}
-                  onReload={reload}
+                  onReload={handleReload}
                 />
               );
             })}
@@ -1114,16 +1260,18 @@ export function ChatInterface({
                 <div className="flex items-center gap-2">
                   <AlertCircle className="h-4 w-4 shrink-0 text-[#cf3e32] dark:text-[#ef4444]" />
                   <span>
-                    {error.message || 'Đã có lỗi xảy ra trong quá trình phản hồi.'}
+                    {formatChatErrorMessage(error)}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => reload()}
-                  className="font-bold text-[#cf3e32] underline hover:no-underline dark:text-[#f87171]"
-                >
-                  Thử lại
-                </button>
+                {lastErrorStatus !== 400 && lastErrorStatus !== 413 && (
+                  <button
+                    type="button"
+                    onClick={handleReload}
+                    className="font-bold text-[#cf3e32] underline hover:no-underline dark:text-[#f87171]"
+                  >
+                    Thử lại
+                  </button>
+                )}
               </div>
             )}
 
@@ -1220,7 +1368,7 @@ export function ChatInterface({
 
             <button
               type="submit"
-              disabled={isLoading || !input.trim()}
+              disabled={isLoading || !input.trim() || isInputTooLong || isConversationAtMessageLimit}
               aria-label="Gửi tin nhắn"
               className="flex h-9 w-9 shrink-0 sm:h-9.5 sm:w-9.5 touch-manipulation items-center justify-center rounded-full border-2 border-[#2d2015] bg-[#c25e2e] text-white shadow-[2px_2px_0px_#2d2015] transition-all hover:bg-[#a6491e] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-40 disabled:shadow-none disabled:cursor-not-allowed mb-0.5 ml-1 sm:ml-2 dark:border-[#453427] dark:bg-[#e07a3f] dark:text-[#14110f] dark:shadow-[2px_2px_0px_#453427] dark:hover:bg-[#f59e0b]"
             >
@@ -1231,6 +1379,12 @@ export function ChatInterface({
               )}
             </button>
           </form>
+
+          {inputLimitError && (
+            <p role="alert" className="mx-auto mt-1.5 max-w-3xl text-xs font-medium text-[#a63024] dark:text-[#f87171]">
+              {inputLimitError}
+            </p>
+          )}
 
           {speechError && (
             <p role="alert" className="mx-auto mt-1.5 max-w-3xl text-xs text-[#a63024] dark:text-[#f87171]">
