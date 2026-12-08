@@ -312,6 +312,8 @@ export function discardSessionIfEmpty(sessionId: string, scope?: string | null):
     try {
       if (remaining.length === 0) {
         localStorage.removeItem(keys.ACTIVE_ID);
+      } else {
+        setActiveSessionId(remaining[0].id, scope);
       }
       localStorage.removeItem(keys.LEGACY_MESSAGES);
       localStorage.removeItem(keys.LEGACY_EVENTS);

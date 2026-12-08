@@ -1,7 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatInterface } from '../ChatInterface';
-import { createNewSession, loadAllSessions, saveCurrentSession } from '@/lib/chat/session-storage';
+import {
+  createNewSession,
+  getActiveSessionId,
+  loadAllSessions,
+  saveCurrentSession,
+} from '@/lib/chat/session-storage';
 
 vi.mock('next/dynamic', () => ({ default: () => () => null }));
 
@@ -270,5 +275,76 @@ describe('ChatInterface HTTP error formatting & request limit guards', () => {
     fireEvent.submit(input.closest('form')!);
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a persisted empty new session valid when a retried first message returns 400 and persists the next valid message', async () => {
+    const s1 = createNewSession('guest');
+    saveCurrentSession(
+      {
+        ...s1,
+        title: 'Phiên cũ',
+        messages: [
+          { id: 'u-old', role: 'user', content: 'Tin nhắn cũ' },
+          { id: 'a-old', role: 'assistant', content: 'Phản hồi cũ' },
+        ],
+      },
+      'guest'
+    );
+    const s2 = createNewSession('guest');
+
+    let chatCall = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        chatCall += 1;
+        if (chatCall === 1) {
+          return Response.json(
+            { error: 'Dịch vụ AI hiện tạm thời quá tải hoặc không phản hồi. Vui lòng thử lại sau.' },
+            { status: 503 }
+          );
+        }
+        if (chatCall === 2) {
+          return Response.json({ error: 'Định dạng messages không hợp lệ' }, { status: 400 });
+        }
+        return new Response('0:"Chào bạn, tôi có thể giúp gì?"\n', {
+          headers: { 'Content-Type': 'text/plain', 'x-vercel-ai-data-stream': 'v1' },
+        });
+      })
+    );
+
+    render(<ChatInterface isAuthenticated={true} activeSessionId={s2.id} />);
+    const input = screen.getByRole('textbox');
+    const form = input.closest('form')!;
+
+    fireEvent.change(input, { target: { value: 'Tin nhắn đầu gặp 503' } });
+    fireEvent.submit(form);
+    await screen.findByText(
+      'Dịch vụ AI hiện tạm thời quá tải hoặc không phản hồi. Vui lòng thử lại sau.'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Thử lại' }));
+    await screen.findByText('Định dạng messages không hợp lệ');
+
+    await waitFor(() => {
+      const sessions = loadAllSessions('guest');
+      const restoredS2 = sessions.find((s) => s.id === s2.id);
+      expect(restoredS2).toBeDefined();
+      expect(restoredS2?.messages).toEqual([]);
+      expect(restoredS2?.title).toBe('Cuộc trò chuyện mới');
+      expect(getActiveSessionId('guest')).toBe(s2.id);
+    });
+
+    fireEvent.change(input, { target: { value: 'Xin chào' } });
+    fireEvent.submit(form);
+    await screen.findByText('Chào bạn, tôi có thể giúp gì?');
+
+    await waitFor(() => {
+      const savedS2 = loadAllSessions('guest').find((s) => s.id === s2.id);
+      expect(savedS2?.messages.map((m) => m.content)).toEqual([
+        'Xin chào',
+        'Chào bạn, tôi có thể giúp gì?',
+      ]);
+      expect(savedS2?.title).toBe('Xin chào');
+    });
   });
 });

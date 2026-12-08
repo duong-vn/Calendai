@@ -579,6 +579,10 @@ export function ChatInterface({
     confirmedEvents: Record<string, { event: CalendarEventResult; isMock?: boolean }>;
   } | null>(null);
   const wasPersistedRef = useRef(false);
+  const propActiveSessionIdRef = useRef(propActiveSessionId);
+  propActiveSessionIdRef.current = propActiveSessionId;
+  const onSessionsChangeRef = useRef(onSessionsChange);
+  onSessionsChangeRef.current = onSessionsChange;
   const historyScopeRef = useRef(historyScope);
   historyScopeRef.current = historyScope;
   const lastResponseStatusRef = useRef<number | null>(null);
@@ -595,6 +599,79 @@ export function ChatInterface({
   >({});
   const setMessagesRef = useRef<((messages: Message[]) => void) | undefined>(undefined);
 
+  const handleChatResponse = useCallback((response: Response) => {
+    lastResponseStatusRef.current = response.status;
+  }, []);
+
+  const handleChatError = useCallback(() => {
+    const status = lastResponseStatusRef.current;
+    setLastErrorStatus(status);
+    const pending = pendingRollbackRef.current;
+    pendingRollbackRef.current = null;
+
+    if (status !== 400 && status !== 413) {
+      return;
+    }
+    if (
+      pending &&
+      (pending.sessionId !== currentSessionIdRef.current ||
+        pending.historyScope !== historyScopeRef.current)
+    ) {
+      return;
+    }
+
+    const currentMessages = messagesRef.current;
+    let nextMessages: Message[] | null = null;
+    if (pending) {
+      nextMessages = pending.previousMessages;
+    } else if (
+      currentMessages.length > 0 &&
+      currentMessages[currentMessages.length - 1]?.role === 'user'
+    ) {
+      nextMessages = currentMessages.slice(0, -1);
+    }
+
+    if (nextMessages === null) return;
+    if (typeof setMessagesRef.current === 'function') {
+      setMessagesRef.current(nextMessages);
+    }
+
+    if (
+      nextMessages.length === 0 &&
+      Object.keys(confirmedEventsRef.current).length === 0
+    ) {
+      const targetScope = pending?.historyScope ?? historyScopeRef.current;
+      const targetSessionId = pending?.sessionId ?? currentSessionIdRef.current;
+      const allSessions = loadAllSessions(targetScope);
+      const existing = allSessions.find((s) => s.id === targetSessionId);
+      const shouldResetInPlace =
+        Boolean(existing) &&
+        (Boolean(pending?.wasPersistedBefore) ||
+          propActiveSessionIdRef.current === targetSessionId ||
+          allSessions.length > 1);
+
+      if (existing && shouldResetInPlace) {
+        saveCurrentSession(
+          {
+            ...existing,
+            title: 'Cuộc trò chuyện mới',
+            messages: [],
+            updatedAt: Date.now(),
+          },
+          targetScope,
+          { activate: getActiveSessionId(targetScope) === targetSessionId }
+        );
+        onSessionsChangeRef.current?.();
+      } else {
+        discardSessionIfEmpty(targetSessionId, targetScope);
+        wasPersistedRef.current = false;
+        hydratedSessionKeyRef.current = null;
+        pendingHydrateSyncRef.current = null;
+        onSessionsChangeRef.current?.();
+      }
+    }
+  }, []);
+
   const {
     messages,
     setMessages,
@@ -608,74 +685,8 @@ export function ChatInterface({
     stop,
   } = useChat({
     api: '/api/chat',
-    onResponse(response) {
-      lastResponseStatusRef.current = response.status;
-    },
-    onError() {
-      const status = lastResponseStatusRef.current;
-      setLastErrorStatus(status);
-      const pending = pendingRollbackRef.current;
-      pendingRollbackRef.current = null;
-
-      if (status !== 400 && status !== 413) {
-        return;
-      }
-      if (
-        pending &&
-        (pending.sessionId !== currentSessionIdRef.current ||
-          pending.historyScope !== historyScopeRef.current)
-      ) {
-        return;
-      }
-
-      const currentMessages = messagesRef.current;
-      let nextMessages: Message[] | null = null;
-      if (pending) {
-        nextMessages = pending.previousMessages;
-      } else if (
-        currentMessages.length > 0 &&
-        currentMessages[currentMessages.length - 1]?.role === 'user'
-      ) {
-        nextMessages = currentMessages.slice(0, -1);
-      }
-
-      if (nextMessages === null) return;
-      if (typeof setMessagesRef.current === 'function') {
-        setMessagesRef.current(nextMessages);
-      }
-
-      if (
-        nextMessages.length === 0 &&
-        Object.keys(confirmedEventsRef.current).length === 0
-      ) {
-        const targetScope = pending?.historyScope ?? historyScopeRef.current;
-        const targetSessionId = pending?.sessionId ?? currentSessionIdRef.current;
-        if (!pending || !pending.wasPersistedBefore) {
-          discardSessionIfEmpty(targetSessionId, targetScope);
-          wasPersistedRef.current = false;
-          hydratedSessionKeyRef.current = null;
-          pendingHydrateSyncRef.current = null;
-          onSessionsChange?.();
-        } else {
-          const existing = loadAllSessions(targetScope).find(
-            (s) => s.id === targetSessionId
-          );
-          if (existing) {
-            saveCurrentSession(
-              {
-                ...existing,
-                title: 'Cuộc trò chuyện mới',
-                messages: [],
-                updatedAt: Date.now(),
-              },
-              targetScope,
-              { activate: getActiveSessionId(targetScope) === targetSessionId }
-            );
-            onSessionsChange?.();
-          }
-        }
-      }
-    },
+    onResponse: handleChatResponse,
+    onError: handleChatError,
   });
   messagesRef.current = messages;
   setMessagesRef.current = setMessages;
@@ -768,7 +779,10 @@ export function ChatInterface({
       sessionId: currentSessionIdRef.current,
       historyScope: historyScopeRef.current,
       previousMessages,
-      wasPersistedBefore: existingInStorage && previousMessages.length > 0,
+      wasPersistedBefore:
+        existingInStorage &&
+        (previousMessages.length > 0 ||
+          propActiveSessionIdRef.current === currentSessionIdRef.current),
     };
     lastResponseStatusRef.current = null;
     setLastErrorStatus(null);
