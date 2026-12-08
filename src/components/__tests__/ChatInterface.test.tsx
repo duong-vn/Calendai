@@ -363,7 +363,8 @@ describe('ChatInterface Component UX & States', () => {
     render(<ChatInterface isAuthenticated={true} />);
 
     expect(screen.queryByRole('button', { name: /Chọn mô hình AI/ })).not.toBeInTheDocument();
-    expect(mockUseChat).toHaveBeenCalledWith({ api: '/api/chat' });
+    expect(mockUseChat).toHaveBeenCalledWith(expect.objectContaining({ api: '/api/chat' }));
+    expect(mockUseChat.mock.calls[0]?.[0]).not.toHaveProperty('body');
   });
 
   it('shows tool loading spinners only while the last message is actively streaming, and shows incomplete Vietnamese notice once stopped or reloaded from localStorage', () => {

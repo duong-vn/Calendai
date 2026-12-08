@@ -760,4 +760,151 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       await flush(4);
     }
   });
+
+  it('displays clean Vietnamese messages instead of raw JSON, HTML, or English network errors on /api/chat HTTP failures', async () => {
+    let attempt = 0;
+    jest.mocked(expoFetch).mockImplementation(async (url) => {
+      if (url === `${API_ORIGIN}/api/chat`) {
+        attempt += 1;
+        if (attempt === 1) {
+          return jsonResponse(
+            { error: 'Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ một chút rồi thử lại.' },
+            429
+          );
+        }
+        if (attempt === 2) {
+          return jsonResponse(
+            { error: 'Dịch vụ AI hiện tạm thời quá tải hoặc không phản hồi. Vui lòng thử lại sau.' },
+            503
+          );
+        }
+        if (attempt === 3) {
+          return jsonResponse({ error: 'Định dạng messages không hợp lệ' }, 400);
+        }
+        if (attempt === 4) {
+          return jsonResponse(
+            { error: 'Hội thoại quá dài. Vui lòng bắt đầu hội thoại mới.' },
+            413
+          );
+        }
+        if (attempt === 5) {
+          return {
+            ok: false,
+            status: 502,
+            redirected: false,
+            url: `${API_ORIGIN}/api/chat`,
+            headers: new Headers({ 'Content-Type': 'text/html' }),
+            text: async () => '<!DOCTYPE html><html><body><h1>502 Bad Gateway</h1></body></html>',
+            body: null,
+          } as unknown as MockExpoResponse;
+        }
+        if (attempt === 6) {
+          throw new Error('Failed to fetch');
+        }
+        return dataStreamResponse([
+          formatDataStreamPart('text', 'Đã khôi phục phản hồi sau lỗi HTTP.'),
+          formatDataStreamPart('finish_message', { finishReason: 'stop' }),
+        ]);
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+
+    let tree: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        tree = create(<App />);
+      });
+      await flush();
+
+      const input = () =>
+        tree!.root
+          .findAllByType(TextInput)
+          .find((node) => node.props.accessibilityLabel === 'Tin nhắn cho Calendai')!;
+      const sendButton = () =>
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Gửi tin nhắn')!;
+      const retryButton = () =>
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Thử lại phản hồi')!;
+
+      act(() => {
+        input().props.onChangeText('Xem lịch hôm nay');
+      });
+      await act(async () => {
+        sendButton().props.onPress();
+      });
+      await flush();
+
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Bạn đang gửi tin nhắn quá nhanh. Vui lòng chờ một chút rồi thử lại.');
+        expect(rendered).not.toContain('{"error"');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Dịch vụ AI hiện tạm thời quá tải hoặc không phản hồi. Vui lòng thử lại sau.');
+        expect(rendered).not.toContain('{"error"');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Định dạng messages không hợp lệ');
+        expect(rendered).not.toContain('{"error"');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Hội thoại quá dài. Vui lòng bắt đầu hội thoại mới.');
+        expect(rendered).not.toContain('{"error"');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Máy chủ hiện tạm thời không phản hồi. Vui lòng thử lại sau.');
+        expect(rendered).not.toContain('502 Bad Gateway');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        const rendered = collectText(tree!);
+        expect(rendered).toContain('Không thể kết nối tới máy chủ. Vui lòng kiểm tra mạng và thử lại.');
+        expect(rendered).not.toContain('Failed to fetch');
+      });
+
+      await act(async () => {
+        retryButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        expect(collectText(tree!)).toContain('Đã khôi phục phản hồi sau lỗi HTTP.');
+      });
+    } finally {
+      if (tree) {
+        act(() => tree!.unmount());
+      }
+      await flush(4);
+    }
+  });
 });

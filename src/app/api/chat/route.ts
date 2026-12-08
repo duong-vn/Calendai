@@ -8,6 +8,11 @@ import { requireJsonContentType, requireSameOrigin } from '@/lib/auth/request-gu
 import { authErrorResponse, getServerSession, getValidAccessToken } from '@/lib/auth/server-session';
 import { isBearerSessionRequest } from '@/lib/calendar/calendar-auth';
 import { checkChatRateLimit } from '@/lib/chat/rate-limit';
+import {
+  MAX_CHAT_MESSAGE_LENGTH,
+  MAX_CHAT_MESSAGES,
+  MAX_CHAT_REQUEST_BYTES,
+} from '@/lib/chat/errors';
 import { getServerEnv } from '@/lib/env';
 
 const ToolCallBaseSchema = z.object({
@@ -51,12 +56,12 @@ const MessagePartSchema = z.discriminatedUnion('type', [
 const ChatRequestSchema = z.object({
   messages: z.array(z.object({
     role: z.enum(['user', 'assistant']),
-    content: z.string().max(30000),
+    content: z.string().max(MAX_CHAT_MESSAGE_LENGTH),
     // Attachments and file parts are unsupported; never let the SDK download client URLs.
     experimental_attachments: z.never().optional(),
     toolInvocations: z.array(ToolInvocationSchema).optional(),
     parts: z.array(MessagePartSchema).optional(),
-  })).min(1).max(200),
+  })).min(1).max(MAX_CHAT_MESSAGES),
 });
 
 const MODEL_STREAM_START_TIMEOUT_MS = 25_000;
@@ -530,7 +535,7 @@ export async function POST(req: Request) {
     if (originError) return originError;
 
     const body = await req.text();
-    if (new TextEncoder().encode(body).length > 512000) {
+    if (new TextEncoder().encode(body).length > MAX_CHAT_REQUEST_BYTES) {
       return Response.json({ error: 'Hội thoại quá dài. Vui lòng bắt đầu hội thoại mới.' }, { status: 413 });
     }
     let json: unknown;
