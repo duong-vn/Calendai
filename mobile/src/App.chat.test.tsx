@@ -195,6 +195,18 @@ function collectText(tree: ReactTestRenderer): string {
     .join('\n');
 }
 
+function findAlerts(tree: ReactTestRenderer): string[] {
+  return tree.root
+    .findAllByType(Text)
+    .filter((node) => node.props.accessibilityRole === 'alert')
+    .map((node) =>
+      Array.isArray(node.props.children)
+        ? node.props.children.join('')
+        : String(node.props.children ?? '')
+    )
+    .filter(Boolean);
+}
+
 beforeEach(async () => {
   jest.mocked(expoFetch).mockReset();
   mockSecureStoreData.clear();
@@ -491,6 +503,10 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       );
       expect(authClient.getSnapshot()).toBeNull();
       expect(collectText(tree!)).not.toContain('Tin nhắn khi phiên vừa bị thu hồi');
+      await waitFor(() => {
+        const alerts = findAlerts(tree!);
+        expect(alerts.some((msg) => /phiên đăng nhập/i.test(msg) && /đăng nhập lại/i.test(msg))).toBe(true);
+      });
     } finally {
       releaseGuestStream?.();
       if (tree) {
@@ -601,6 +617,10 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
         jest.mocked(expoFetch).mock.calls.filter(([url]) => url === `${API_ORIGIN}/api/chat`)
       ).toHaveLength(0);
       expect(authClient.getSnapshot()).toBeNull();
+      await waitFor(() => {
+        const alerts = findAlerts(tree!);
+        expect(alerts.some((msg) => /phiên đăng nhập/i.test(msg) && /đăng nhập lại/i.test(msg))).toBe(true);
+      });
 
       // Re-login with working refresh, start an active signed-in stream, then logout -> stream aborts & guest chat works
       failRefresh = false;
@@ -628,6 +648,7 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
 
       expect(signedInStreamSignal?.aborted).toBe(true);
       expect(collectText(tree!)).not.toContain('Đang stream khi đăng xuất');
+      expect(findAlerts(tree!)).toEqual([]);
 
       act(() => {
         input().props.onChangeText('Xin chào ở chế độ khách');
@@ -900,6 +921,233 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       await waitFor(() => {
         expect(collectText(tree!)).toContain('Đã khôi phục phản hồi sau lỗi HTTP.');
       });
+    } finally {
+      if (tree) {
+        act(() => tree!.unmount());
+      }
+      await flush(4);
+    }
+  });
+
+  it('shows App-level alert when confirming meeting, resolving conflict, or loading upcoming calendar hits 401, while keeping voluntary logout silent', async () => {
+    const now = Date.now();
+    const makeSession = (token = 'jwe-confirm-401-token') => ({
+      session: token,
+      user: { id: 'google-user-401', email: 'user401@example.com', name: 'Người dùng 401' },
+      expiresAt: now + 86_400_000,
+      accessTokenExpiresAt: now + 3_600_000,
+    });
+    const proposal = {
+      proposalId: 'proposal-401-1',
+      summary: 'Họp duyệt ngân sách',
+      startDateTime: '2026-12-10T09:00:00+07:00',
+      endDateTime: '2026-12-10T10:00:00+07:00',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      attendees: [],
+      createMeet: true,
+    };
+    const conflict = {
+      id: 'existing-conflict-1',
+      summary: 'Lịch trùng có sẵn',
+      start: proposal.startDateTime,
+      end: proposal.endDateTime,
+      etag: 'etag-1',
+      timeZone: proposal.timeZone,
+      isAllDay: false,
+    };
+
+    let confirmMode: '401' | 'conflict_then_resolve_401' = '401';
+    let upcomingStatus = 200;
+
+    jest.mocked(expoFetch).mockImplementation(async (url) => {
+      if (url === `${API_ORIGIN}/api/auth/mobile/exchange`) {
+        return jsonResponse(makeSession());
+      }
+      if (url === `${API_ORIGIN}/api/auth/google/status`) {
+        const s = makeSession();
+        return jsonResponse({
+          authenticated: true,
+          isConfigured: true,
+          user: { email: s.user.email, name: s.user.name },
+        });
+      }
+      if (url === `${API_ORIGIN}/api/chat`) {
+        return dataStreamResponse([
+          formatDataStreamPart('text', 'Đã tạo bản thảo họp duyệt ngân sách.'),
+          formatDataStreamPart('tool_call', {
+            toolCallId: 'call-401-1',
+            toolName: 'proposeMeeting',
+            args: proposal,
+          }),
+          formatDataStreamPart('tool_result', {
+            toolCallId: 'call-401-1',
+            result: proposal,
+          }),
+          formatDataStreamPart('finish_message', { finishReason: 'stop' }),
+        ]);
+      }
+      if (url === `${API_ORIGIN}/api/calendar/confirm`) {
+        if (confirmMode === '401') {
+          return jsonResponse({ code: 'AUTH_REQUIRED', error: 'Session expired' }, 401);
+        }
+        return jsonResponse({ success: false, code: 'CALENDAR_CONFLICT', conflicts: [conflict] }, 409);
+      }
+      if (url === `${API_ORIGIN}/api/calendar/resolve`) {
+        return jsonResponse({ code: 'AUTH_REQUIRED', error: 'Session expired' }, 401);
+      }
+      if (url === `${API_ORIGIN}/api/calendar/upcoming`) {
+        if (upcomingStatus === 401) {
+          return jsonResponse({ code: 'AUTH_REQUIRED', error: 'Session expired' }, 401);
+        }
+        return jsonResponse({ success: true, mode: 'google', events: [] });
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+
+    let tree: ReactTestRenderer | undefined;
+    try {
+      await act(async () => {
+        await authClient.exchange('code-401-1');
+      });
+      await act(async () => {
+        tree = create(<App />);
+      });
+      await flush();
+
+      const input = () =>
+        tree!.root
+          .findAllByType(TextInput)
+          .find((node) => node.props.accessibilityLabel === 'Tin nhắn cho Calendai')!;
+      const sendButton = () =>
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Gửi tin nhắn')!;
+
+      // 1. Confirm meeting hits 401 -> session cleared, isolated to guest, App-level alert shown
+      act(() => {
+        input().props.onChangeText('Đặt lịch họp duyệt ngân sách');
+      });
+      await act(async () => {
+        sendButton().props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        expect(tree!.root.findAllByType(ProposalCard)).toHaveLength(1);
+      });
+
+      jest.mocked(expoFetch).mockClear();
+      await act(async () => {
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Xác nhận tạo lịch')!
+          .props.onPress();
+      });
+      await flush();
+
+      expect(authClient.getSnapshot()).toBeNull();
+      expect(
+        jest.mocked(expoFetch).mock.calls.filter(([url]) => url === `${API_ORIGIN}/api/calendar/confirm`)
+      ).toHaveLength(1);
+      expect(collectText(tree!)).not.toContain('Họp duyệt ngân sách');
+      await waitFor(() => {
+        const alerts = findAlerts(tree!);
+        expect(alerts.some((msg) => /phiên đăng nhập/i.test(msg) && /chưa hoàn tất/i.test(msg) && /đăng nhập lại/i.test(msg))).toBe(true);
+      });
+
+      // Dismiss alert
+      act(() => {
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Đóng thông báo')!
+          .props.onPress();
+      });
+      await flush(4);
+      expect(findAlerts(tree!)).toEqual([]);
+
+      // 2. Resolving conflict hits 401 -> App-level alert shown
+      confirmMode = 'conflict_then_resolve_401';
+      await act(async () => {
+        await authClient.exchange('code-401-2');
+      });
+      await flush();
+      await waitFor(() => {
+        expect(tree!.root.findAllByType(ProposalCard)).toHaveLength(1);
+      });
+      await act(async () => {
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Xác nhận tạo lịch')!
+          .props.onPress();
+      });
+      await flush();
+      await waitFor(() => {
+        expect(collectText(tree!)).toContain('Lịch trùng có sẵn');
+      });
+      act(() => {
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Hủy lịch cũ')!
+          .props.onPress();
+      });
+      await act(async () => {
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Xác nhận hủy lịch cũ')!
+          .props.onPress();
+      });
+      await flush();
+
+      expect(authClient.getSnapshot()).toBeNull();
+      await waitFor(() => {
+        const alerts = findAlerts(tree!);
+        expect(alerts.some((msg) => /phiên đăng nhập/i.test(msg) && /đăng nhập lại/i.test(msg))).toBe(true);
+      });
+
+      // 3. Re-login clears alert; opening Lịch sắp tới with 401 shows App-level alert
+      await act(async () => {
+        await authClient.exchange('code-401-3');
+      });
+      await flush();
+      expect(findAlerts(tree!)).toEqual([]);
+
+      upcomingStatus = 401;
+      await act(async () => {
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Lịch sắp tới')!
+          .props.onPress();
+      });
+      await flush();
+
+      expect(authClient.getSnapshot()).toBeNull();
+      await waitFor(() => {
+        const alerts = findAlerts(tree!);
+        expect(alerts.some((msg) => /phiên đăng nhập/i.test(msg) && /đăng nhập lại/i.test(msg))).toBe(true);
+      });
+
+      // 4. Voluntary logout via UI ("Đăng xuất trên thiết bị") clears session WITHOUT showing an error alert
+      upcomingStatus = 200;
+      await act(async () => {
+        await authClient.exchange('code-401-4');
+      });
+      await flush();
+      act(() => {
+        tree!.root
+          .findAllByType(IconButton)
+          .find((node) => node.props.label === 'Cài đặt & tài khoản Google')!
+          .props.onPress();
+      });
+      await flush(4);
+      await act(async () => {
+        tree!.root
+          .findAllByType(Action)
+          .find((node) => node.props.label === 'Đăng xuất trên thiết bị')!
+          .props.onPress();
+      });
+      await flush();
+
+      expect(authClient.getSnapshot()).toBeNull();
+      expect(findAlerts(tree!)).toEqual([]);
     } finally {
       if (tree) {
         act(() => tree!.unmount());

@@ -7,6 +7,10 @@ import { API_ORIGIN, ApiError, nativeFetch, readJson, type Fetcher } from './tra
 const STORE_KEY = 'calendai.mobile.session.v1';
 const STORE_OPTIONS = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const REFRESH_WINDOW = 90_000;
+export const SESSION_EXPIRED_NOTICE =
+  'Phiên đăng nhập Google đã hết hạn hoặc bị từ chối. Thao tác vừa rồi chưa hoàn tất — vui lòng đăng nhập lại.';
+export const CALENDAR_PERMISSION_EXPIRED_NOTICE =
+  'Phiên đăng nhập hoặc quyền Google Calendar đã hết hạn hoặc bị từ chối. Thao tác vừa rồi chưa hoàn tất — vui lòng đăng nhập lại.';
 export const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '';
 const GOOGLE_IOS_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '';
 
@@ -18,12 +22,19 @@ interface SessionStore {
 
 export class AuthClient {
   private current: MobileSession | null = null;
+  private notice = '';
   private revision = 0;
   private refreshFlight: Promise<string> | null = null;
   private writes = Promise.resolve();
   private listeners = new Set<() => void>();
   constructor(private readonly store: SessionStore = SecureStore, private readonly fetcher: Fetcher = nativeFetch, private readonly now = Date.now) {}
   getSnapshot = () => this.current;
+  getNotice = () => this.notice;
+  clearNotice = () => {
+    if (!this.notice) return;
+    this.notice = '';
+    this.emit();
+  };
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private emit() { this.listeners.forEach(listener => listener()); }
   private persist(value: MobileSession | null): Promise<void> {
@@ -49,6 +60,7 @@ export class AuthClient {
     }
     if (revision !== this.revision) return;
     this.current = restored;
+    this.notice = '';
     this.emit();
   }
   async exchange(code: string): Promise<void> {
@@ -62,20 +74,28 @@ export class AuthClient {
     await this.persist(next);
     if (revision !== this.revision) return;
     this.current = next;
+    this.notice = '';
     this.emit();
   }
-  async clear(): Promise<void> {
+  private async clearState(notice = ''): Promise<void> {
     ++this.revision;
     this.current = null;
+    this.notice = notice;
     this.refreshFlight = null;
     this.emit();
     await this.persist(null);
+  }
+  async clear(): Promise<void> {
+    return this.clearState('');
+  }
+  private async expire(notice = SESSION_EXPIRED_NOTICE): Promise<void> {
+    return this.clearState(notice);
   }
   async authorization(forceRefresh = false): Promise<string> {
     const current = this.current;
     if (!current) throw new ApiError('Vui lòng đăng nhập Google để tiếp tục.', 401);
     if (current.expiresAt <= this.now()) {
-      await this.clear();
+      await this.expire();
       throw new ApiError('Phiên đã hết hạn. Vui lòng đăng nhập lại.', 401);
     }
     if (!forceRefresh && current.accessTokenExpiresAt - this.now() > REFRESH_WINDOW) return current.session;
@@ -97,7 +117,13 @@ export class AuthClient {
         this.emit();
         return next.session;
       } catch (error) {
-        if (revision === this.revision && error instanceof ApiError && (error.status === 401 || error.status === 403)) await this.clear();
+        if (revision === this.revision && error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          const notice =
+            error.status === 403 || error.code === 'google_calendar_permission_required'
+              ? CALENDAR_PERMISSION_EXPIRED_NOTICE
+              : SESSION_EXPIRED_NOTICE;
+          await this.expire(notice);
+        }
         throw error;
       }
     })();
@@ -123,7 +149,7 @@ export class AuthClient {
         if (revision !== this.revision) throw new ApiError('Tài khoản đã thay đổi.', 401);
         response = await this.fetcher(input, { ...init, headers });
       } else {
-        await this.clear();
+        await this.expire();
         const errorBody = JSON.stringify(data || { error: 'Unauthorized' });
         return new Response(errorBody, {
           status: 401,
@@ -136,7 +162,7 @@ export class AuthClient {
         throw new ApiError('Tài khoản đã thay đổi.', 401);
       }
       if (response.status === 401) {
-        await this.clear();
+        await this.expire();
         return response;
       }
     }
