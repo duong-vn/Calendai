@@ -26,6 +26,8 @@ const messageKey = (message: Message) => message.id;
 const PROMPTS = ['Họp nhóm lúc 9h sáng mai trong 1 tiếng, có Google Meet', 'Xem các cuộc họp sắp tới', 'Hẹn cà phê chiều thứ Sáu lúc 15h'];
 type Page = 'history' | 'upcoming' | 'help' | 'account' | null;
 type ThemeMode = 'system' | 'light' | 'dark';
+const getAuthNotice = () => authClient.getNotice?.() ?? '';
+const clearAuthNotice = () => { authClient.clearNotice?.(); };
 
 export default function App() {
   const system = useColorScheme();
@@ -35,6 +37,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const session = useSyncExternalStore(authClient.subscribe, authClient.getSnapshot);
+  const sessionNotice = useSyncExternalStore(authClient.subscribe, getAuthNotice);
   const [fonts, fontError] = useFonts({ Jakarta: PlusJakartaSans_400Regular, JakartaBold: PlusJakartaSans_700Bold });
   const dark = mode === 'dark' || mode === 'system' && system === 'dark';
   useEffect(() => {
@@ -48,12 +51,12 @@ export default function App() {
   }, []);
   const login = async () => {
     if (loggingIn) return;
-    setLoggingIn(true); setError('');
+    setLoggingIn(true); setError(''); clearAuthNotice();
     try { await signInGoogle(); } catch (failure) { setError(failure instanceof Error ? failure.message : 'Không thể đăng nhập.'); }
     finally { setLoggingIn(false); }
   };
   const logout = async () => {
-    setError('');
+    setError(''); clearAuthNotice();
     try { await signOutGoogle(); } catch (failure) { setError(failure instanceof Error ? failure.message : 'Chưa đăng xuất được. Vui lòng thử lại.'); }
   };
   const changeTheme = (next: ThemeMode) => {
@@ -70,7 +73,7 @@ export default function App() {
     <SafeAreaView style={{ flex: 1, backgroundColor: dark ? palettes.dark.bg : palettes.light.bg }}>
       <StatusBar style={dark ? 'light' : 'dark'} />
       {!ready || !fonts && !fontError ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 14 }}><ActivityIndicator color={dark ? palettes.dark.accent : palettes.light.accent} /><Copy>Đang mở Calendai…</Copy></View> :
-        <Workspace key={`${API_ORIGIN}:${session?.user.id || 'guest'}`} user={session?.user || null} error={error} clearError={() => setError('')} login={() => { void login(); }} logout={() => { void logout(); }} loggingIn={loggingIn} mode={mode} changeTheme={changeTheme} reminderMinutes={reminderMinutes} changeReminders={changeReminders} />}
+        <Workspace key={`${API_ORIGIN}:${session?.user.id || 'guest'}`} user={session?.user || null} error={sessionNotice || error} clearError={() => { setError(''); clearAuthNotice(); }} login={() => { void login(); }} logout={() => { void logout(); }} loggingIn={loggingIn} mode={mode} changeTheme={changeTheme} reminderMinutes={reminderMinutes} changeReminders={changeReminders} />}
     </SafeAreaView>
   </ThemeContext.Provider></SafeAreaProvider>;
 }

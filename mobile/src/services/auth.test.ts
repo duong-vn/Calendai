@@ -1,4 +1,4 @@
-import { AuthClient } from './auth';
+import { AuthClient, CALENDAR_PERMISSION_EXPIRED_NOTICE, SESSION_EXPIRED_NOTICE } from './auth';
 import { ApiError, API_ORIGIN } from './transport';
 import type { MobileSession } from '../types';
 
@@ -102,6 +102,7 @@ describe('native session lifecycle', () => {
     expect(await client.authorization()).toBe(session().session);
     await client.clear();
     expect(client.getSnapshot()).toBeNull();
+    expect(client.getNotice()).toBe('');
     expect(store.deleteItemAsync).toHaveBeenCalledTimes(1);
   });
   it('exchanges only the server auth code, not a client profile', async () => {
@@ -181,6 +182,49 @@ describe('native session lifecycle', () => {
     expiring.fetcher.mockResolvedValueOnce(response({ code: 'google_calendar_permission_required', error: 'Missing scope' }, 401));
     await expect(expiring.client.authorization()).rejects.toMatchObject({ status: 401, code: 'google_calendar_permission_required' });
     expect(expiring.client.getSnapshot()).toBeNull();
+    expect(expiring.client.getNotice()).toBe(CALENDAR_PERMISSION_EXPIRED_NOTICE);
     expect(expiring.store.deleteItemAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets a session-expired notice on automatic 401 expiry/revocation and clears it on dismiss, exchange, or voluntary clear', async () => {
+    const expired = setup(session({ expiresAt: NOW - 1 }));
+    await expect(expired.client.restore()).rejects.toThrow();
+    expect(expired.client.getNotice()).toBe('');
+
+    const localExpired = setup(session({ expiresAt: NOW + 100 }));
+    await localExpired.client.restore();
+    // Advance past expiresAt by using custom clock
+    let clock = NOW;
+    const store = {
+      getItemAsync: jest.fn(async () => JSON.stringify({ origin: API_ORIGIN, ...session({ expiresAt: NOW + 50 }) })),
+      setItemAsync: jest.fn(async () => undefined),
+      deleteItemAsync: jest.fn(async () => undefined),
+    };
+    const fetcher = jest.fn();
+    const timedClient = new AuthClient(store, fetcher, () => clock);
+    await timedClient.restore();
+    clock = NOW + 100;
+    await expect(timedClient.authorization()).rejects.toMatchObject({ status: 401 });
+    expect(timedClient.getSnapshot()).toBeNull();
+    expect(timedClient.getNotice()).toBe(SESSION_EXPIRED_NOTICE);
+
+    timedClient.clearNotice();
+    expect(timedClient.getNotice()).toBe('');
+
+    // Fetch 401 sets notice, and exchange() clears it
+    fetcher.mockResolvedValueOnce(response(session({ expiresAt: NOW + 86_400_000, accessTokenExpiresAt: NOW + 3_600_000 })));
+    await timedClient.exchange('code-1');
+    fetcher.mockResolvedValueOnce(response({ error: 'Unauthorized' }, 401));
+    expect((await timedClient.fetch(`${API_ORIGIN}/api/calendar/confirm`, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect(timedClient.getSnapshot()).toBeNull();
+    expect(timedClient.getNotice()).toBe(SESSION_EXPIRED_NOTICE);
+
+    fetcher.mockResolvedValueOnce(response(session({ expiresAt: NOW + 86_400_000, accessTokenExpiresAt: NOW + 3_600_000 })));
+    await timedClient.exchange('code-2');
+    expect(timedClient.getNotice()).toBe('');
+
+    // Voluntary clear() never sets a notice
+    await timedClient.clear();
+    expect(timedClient.getNotice()).toBe('');
   });
 });
