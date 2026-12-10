@@ -26,9 +26,42 @@ describe('AI & LLM Integration Layer', () => {
     await createCalendarTools(session, 'access').listUpcomingEvents.execute?.({ maxResults: 3, daysAhead: 2 }, { toolCallId: 'lookup', messages: [] });
     const url = new URL(mockFetch.mock.calls[0][0]);
     const deadline = Date.parse(url.searchParams.get('timeMax') || '');
-    expect(deadline).toBeGreaterThanOrEqual(before + 2 * 86400000);
-    expect(deadline).toBeLessThanOrEqual(Date.now() + 2 * 86400000);
-    expect(url.searchParams.get('maxResults')).toBe('3');
+    // The upstream query includes one extra day for calendars outside Vietnam.
+    expect(deadline).toBeGreaterThanOrEqual(before + 3 * 86400000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 3 * 86400000);
+    expect(url.searchParams.get('maxResults')).toBe('50');
+  });
+
+  it.each([
+    { calendar: 'UTC', offset: '+00:00', now: '2026-12-07T12:00:00+07:00', input: { range: 'today' } },
+    { calendar: 'Los Angeles', offset: '-08:00', now: '2026-12-07T12:00:00+07:00', input: { range: 'this_week' } },
+    { calendar: 'Auckland', offset: '+13:00', now: '2026-12-07T22:00:00+07:00', input: { range: 'upcoming' } },
+    { calendar: 'UTC', offset: '+00:00', now: '2026-12-06T12:00:00+07:00', input: {
+      timeMin: '2026-12-07T00:00:00+07:00', timeMax: '2026-12-07T06:00:00+07:00',
+    } },
+    { calendar: 'Los Angeles', offset: '-08:00', now: '2026-12-06T12:00:00+07:00', input: {
+      timeMin: '2026-12-07T00:00:00+07:00', timeMax: '2026-12-07T06:00:00+07:00',
+    } },
+  ] as const)('finds a Vietnam all-day event for $input on a $calendar calendar', async ({ offset, now, input }) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(now));
+    const fetchMock = vi.fn(async (url: string) => {
+      const params = new URL(url).searchParams;
+      // The response timezone does not change how Google matches all-day events.
+      const overlaps = Date.parse(`2026-12-07T00:00:00${offset}`) < Date.parse(params.get('timeMax') ?? '')
+        && Date.parse(`2026-12-08T00:00:00${offset}`) > Date.parse(params.get('timeMin') ?? '');
+      return Response.json({
+        items: overlaps ? [{ id: 'all-day', start: { date: '2026-12-07' }, end: { date: '2026-12-08' } }] : [],
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await createCalendarTools(createMockSession(), 'access').listUpcomingEvents.execute?.(
+      input, { toolCallId: 'lookup-international-calendar', messages: [] },
+    );
+
+    expect(result).toMatchObject({ success: true, events: [{ id: 'all-day', isAllDay: true }] });
+    expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get('timeZone')).toBe('Asia/Ho_Chi_Minh');
   });
 
   it('bounds "today" lookup to Asia/Ho_Chi_Minh calendar day in the evening and excludes tomorrow events', async () => {
@@ -77,8 +110,8 @@ describe('AI & LLM Integration Layer', () => {
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const url = new URL(mockFetch.mock.calls[0][0]);
-    expect(url.searchParams.get('timeMin')).toBe('2026-11-11T00:00:00+07:00');
-    expect(url.searchParams.get('timeMax')).toBe('2026-11-12T00:00:00+07:00');
+    expect(url.searchParams.get('timeMin')).toBe('2026-11-09T17:00:00.000Z');
+    expect(url.searchParams.get('timeMax')).toBe('2026-11-12T17:00:00.000Z');
     expect(url.searchParams.get('maxResults')).toBe('50');
     expect(result).toMatchObject({
       success: true,
@@ -193,15 +226,15 @@ describe('AI & LLM Integration Layer', () => {
     vi.setSystemTime(new Date('2026-11-15T16:30:00Z'));
     await tools.listUpcomingEvents.execute?.({ range: 'this_week' }, { toolCallId: 'lookup-sun-night', messages: [] });
     const sundayUrl = new URL(mockFetch.mock.calls[0][0]);
-    expect(sundayUrl.searchParams.get('timeMin')).toBe('2026-11-09T00:00:00+07:00');
-    expect(sundayUrl.searchParams.get('timeMax')).toBe('2026-11-16T00:00:00+07:00');
+    expect(sundayUrl.searchParams.get('timeMin')).toBe('2026-11-07T17:00:00.000Z');
+    expect(sundayUrl.searchParams.get('timeMax')).toBe('2026-11-16T17:00:00.000Z');
 
     // Monday 2026-11-16 00:30 GMT+7 (still Sunday 17:30 UTC, but Monday in Vietnam!) -> Mon Nov 16 .. Mon Nov 23
     vi.setSystemTime(new Date('2026-11-15T17:30:00Z'));
     await tools.listUpcomingEvents.execute?.({ range: 'this_week' }, { toolCallId: 'lookup-mon-early', messages: [] });
     const mondayUrl = new URL(mockFetch.mock.calls[1][0]);
-    expect(mondayUrl.searchParams.get('timeMin')).toBe('2026-11-16T00:00:00+07:00');
-    expect(mondayUrl.searchParams.get('timeMax')).toBe('2026-11-23T00:00:00+07:00');
+    expect(mondayUrl.searchParams.get('timeMin')).toBe('2026-11-14T17:00:00.000Z');
+    expect(mondayUrl.searchParams.get('timeMax')).toBe('2026-11-23T17:00:00.000Z');
   });
 
   it('supports explicit timezone-aware timeMin/timeMax separated from daysAhead', async () => {
@@ -259,8 +292,8 @@ describe('AI & LLM Integration Layer', () => {
       { toolCallId: 'lookup-explicit', messages: [] }
     );
     const url = new URL(mockFetch.mock.calls[0][0]);
-    expect(url.searchParams.get('timeMin')).toBe('2026-11-11T20:00:00+07:00');
-    expect(url.searchParams.get('timeMax')).toBe('2026-11-12T00:00:00+07:00');
+    expect(url.searchParams.get('timeMin')).toBe('2026-11-10T13:00:00.000Z');
+    expect(url.searchParams.get('timeMax')).toBe('2026-11-12T17:00:00.000Z');
   });
 
   it('paginates through empty and short pages after time filtering until maxResults or last page', async () => {

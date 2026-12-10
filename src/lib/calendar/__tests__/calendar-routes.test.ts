@@ -34,14 +34,54 @@ function confirm(body: unknown = proposal, authorization?: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-16T00:00:00+07:00'));
   vi.clearAllMocks();
   vi.mocked(getServerSession).mockResolvedValue(session);
   vi.mocked(getValidAccessToken).mockResolvedValue({ accessToken: 'access' });
   vi.mocked(authErrorResponse).mockReturnValue(null);
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('Calendar route boundaries', () => {
+  it('excludes yesterday’s all-day event at Vietnam midnight before applying maxResults', async () => {
+    vi.setSystemTime(new Date('2026-12-06T00:00:00+07:00'));
+    const fetchMock = vi.fn<(url: string) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({
+        // In a UTC calendar this event has not ended yet at Vietnam midnight.
+        items: [{ id: 'yesterday', start: { date: '2026-12-05' }, end: { date: '2026-12-06' } }],
+        nextPageToken: 'next',
+      }))
+      .mockResolvedValueOnce(Response.json({
+        items: [{ id: 'today', start: { date: '2026-12-06' }, end: { date: '2026-12-07' } }],
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await GET(new Request('http://localhost/api/calendar/upcoming?maxResults=1'));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).events.map((event: { id: string }) => event.id)).toEqual(['today']);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(new URL(fetchMock.mock.calls[0][0]).searchParams.get('timeZone')).toBe('Asia/Ho_Chi_Minh');
+  });
+
+  it('keeps an ongoing Vietnam all-day event that already ended in Auckland', async () => {
+    vi.setSystemTime(new Date('2026-12-06T22:00:00+07:00'));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const timeMin = new URL(url).searchParams.get('timeMin') ?? '';
+      // Google compares the lower bound to midnight in the calendar's own timezone.
+      const items = Date.parse(timeMin) < Date.parse('2026-12-07T00:00:00+13:00')
+        ? [{ id: 'today', start: { date: '2026-12-06' }, end: { date: '2026-12-07' } }]
+        : [];
+      return Response.json({ items });
+    }));
+
+    const response = await GET(new Request('http://localhost/api/calendar/upcoming'));
+
+    expect(response.status).toBe(200);
+    expect((await response.json()).events).toMatchObject([{ id: 'today', isAllDay: true }]);
+  });
+
   it('loads every page for a Vietnam week and excludes events beyond its date boundaries', async () => {
     const fetchMock = vi.fn<(url: string) => Promise<Response>>()
       .mockResolvedValueOnce(Response.json({
@@ -64,8 +104,8 @@ describe('Calendar route boundaries', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect((await response.json()).events.map((event: { id: string }) => event.id)).toEqual(['overnight', 'sunday']);
     const [first, second] = fetchMock.mock.calls.map(([url]) => new URL(url).searchParams);
-    expect(first.get('timeMin')).toBe('2026-11-15T00:00:00+07:00');
-    expect(first.get('timeMax')).toBe('2026-11-24T00:00:00+07:00');
+    expect(first.get('timeMin')).toBe('2026-11-14T17:00:00.000Z');
+    expect(first.get('timeMax')).toBe('2026-11-23T17:00:00.000Z');
     expect(second.get('pageToken')).toBe('next/page');
   });
 
