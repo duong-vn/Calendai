@@ -29,7 +29,7 @@ describe('AI & LLM Integration Layer', () => {
     // The upstream query includes one extra day for calendars outside Vietnam.
     expect(deadline).toBeGreaterThanOrEqual(before + 3 * 86400000);
     expect(deadline).toBeLessThanOrEqual(Date.now() + 3 * 86400000);
-    expect(url.searchParams.get('maxResults')).toBe('3');
+    expect(url.searchParams.get('maxResults')).toBe('50');
   });
 
   it.each([

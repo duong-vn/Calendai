@@ -587,6 +587,35 @@ describe('Google Calendar Service Layer', () => {
     expect(events.map((event) => event.id)).toEqual(['evt-1', 'evt-2', 'evt-3']);
   });
 
+  it('finds the first match after 100 past events even with a result limit of one', async () => {
+    const upstreamEvents = [
+      ...Array.from({ length: 100 }, (_, index) => ({
+        id: `past-${index}`,
+        start: { dateTime: '2026-10-11T22:00:00+07:00' },
+        end: { dateTime: '2026-10-11T23:00:00+07:00' },
+      })),
+      { id: 'first-match', start: { date: '2026-10-12' }, end: { date: '2026-10-13' } },
+      { id: 'later-match', start: { date: '2026-10-13' }, end: { date: '2026-10-14' } },
+    ];
+    const fetchMock = vi.fn(async (url: string) => {
+      const params = new URL(url).searchParams;
+      const offset = Number(params.get('pageToken') ?? 0);
+      const nextOffset = offset + Number(params.get('maxResults'));
+      return Response.json({
+        items: upstreamEvents.slice(offset, nextOffset),
+        nextPageToken: nextOffset < upstreamEvents.length ? String(nextOffset) : undefined,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const events = await listGoogleCalendarEvents('valid-token', {
+      timeMin: '2026-10-12T00:00:00+07:00',
+      maxResults: 1,
+    });
+
+    expect(events.map(event => event.id)).toEqual(['first-match']);
+  });
+
   it('stops paginating as soon as maxResults events are satisfied on the first page', async () => {
     const mockFetch = vi.fn<(url: string) => Promise<Response>>()
       .mockResolvedValueOnce(Response.json({

@@ -247,11 +247,12 @@ export async function createGoogleCalendarEvent(
 }
 
 const MAX_CALENDAR_PAGES = 100;
+const MIN_DEFAULT_CALENDAR_PAGE_SIZE = 50;
 
 export interface ListGoogleCalendarEventsOptions {
   /** Maximum total matching events to return across pages (unlimited when only `pageSize` is set). */
   maxResults?: number;
-  /** Google Calendar API `maxResults` page size parameter; defaults to `maxResults` or 10. */
+  /** Google Calendar API page size override; defaults to at least 50, independent of small result limits. */
   pageSize?: number;
   timeMin?: string;
   timeMax?: string;
@@ -305,7 +306,8 @@ export async function listGoogleCalendarEvents(
 ): Promise<UpcomingEventItem[]> {
   const hasPageSize = options.pageSize !== undefined;
   const maxEvents = hasPageSize ? options.maxResults : (options.maxResults ?? 10);
-  const pageSize = options.pageSize ?? maxEvents ?? 10;
+  // Padded queries can return many candidates that do not count toward maxEvents.
+  const pageSize = options.pageSize ?? Math.max(MIN_DEFAULT_CALENDAR_PAGE_SIZE, maxEvents ?? 0);
   const timeMin = options.timeMin || new Date().toISOString();
   const shouldPaginate = options.paginate !== false;
 
