@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { generateOAuthState, getGoogleAuthUrl, GoogleOAuthError } from '@/lib/auth/google-oauth';
 import { OAUTH_ERROR_MESSAGES } from '@/lib/auth/oauth-error';
 import { OAUTH_STATE_COOKIE_NAME } from '@/lib/auth/session';
-import { getServerEnv, isGoogleConfigured } from '@/lib/env';
+import { getWebOAuthEnv, isGoogleConfigured } from '@/lib/env';
 
 export async function GET(request: Request) {
   try {
@@ -13,7 +13,7 @@ export async function GET(request: Request) {
       return NextResponse.redirect(url);
     }
 
-    const env = getServerEnv();
+    const env = getWebOAuthEnv();
     const state = generateOAuthState();
     const redirectUri = `${env.NEXT_PUBLIC_APP_URL}/api/auth/google/callback`;
 
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
       maxAge: 10 * 60, // 10 minutes for OAuth flow
     });
 
-    const authUrl = getGoogleAuthUrl(state, redirectUri, env.GOOGLE_CLIENT_ID!);
+    const authUrl = getGoogleAuthUrl(state, redirectUri, env.GOOGLE_CLIENT_ID);
     return NextResponse.redirect(authUrl);
   } catch (error) {
     const message =

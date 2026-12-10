@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEVELOPMENT_SESSION_KEY, getServerEnv, getSessionEnv, isGoogleConfigured } from '../env';
+import {
+  DEVELOPMENT_SESSION_KEY,
+  getServerEnv,
+  getSessionEnv,
+  getWebOAuthEnv,
+  isGoogleConfigured,
+} from '../env';
 
 describe('Environment Config', () => {
   const originalEnv = process.env;
@@ -105,5 +111,38 @@ describe('Environment Config', () => {
     expect(getSessionEnv()).toEqual({
       SESSION_SECRET: 'prod-x8K2mQ9vL4pR7wZ1nB6cT3yH5jF0dS',
     });
+  });
+
+  it('validates Web OAuth config via getWebOAuthEnv without requiring AI env vars and fails closed on invalid production SESSION_SECRET', () => {
+    delete process.env.AI_API_KEY;
+    delete process.env.AI_MODEL;
+    delete process.env.OPENROUTER_API_KEY;
+    delete process.env.OPENROUTER_MODEL;
+    process.env.AI_BASE_URL = 'not-a-valid-url';
+    process.env.GOOGLE_CLIENT_ID = 'web-client-id';
+    process.env.GOOGLE_CLIENT_SECRET = 'web-client-secret';
+    process.env.NEXT_PUBLIC_APP_URL = 'https://calendai.tduong.online';
+    process.env.SESSION_SECRET = 'prod-x8K2mQ9vL4pR7wZ1nB6cT3yH5jF0dS';
+
+    expect(getWebOAuthEnv()).toEqual({
+      GOOGLE_CLIENT_ID: 'web-client-id',
+      GOOGLE_CLIENT_SECRET: 'web-client-secret',
+      NEXT_PUBLIC_APP_URL: 'https://calendai.tduong.online',
+      SESSION_SECRET: 'prod-x8K2mQ9vL4pR7wZ1nB6cT3yH5jF0dS',
+    });
+
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    expect(getWebOAuthEnv().NEXT_PUBLIC_APP_URL).toBe('http://localhost:3000');
+
+    process.env.NEXT_PUBLIC_APP_URL = 'not-a-url';
+    expect(() => getWebOAuthEnv()).toThrow('Cấu hình OAuth Google không hợp lệ');
+
+    process.env.NEXT_PUBLIC_APP_URL = 'https://calendai.tduong.online';
+    delete process.env.GOOGLE_CLIENT_SECRET;
+    expect(() => getWebOAuthEnv()).toThrow('GOOGLE_CLIENT_SECRET không được để trống');
+
+    process.env.GOOGLE_CLIENT_SECRET = 'web-client-secret';
+    process.env = { ...process.env, NODE_ENV: 'production', SESSION_SECRET: DEVELOPMENT_SESSION_KEY };
+    expect(() => getWebOAuthEnv()).toThrow('SESSION_SECRET production phải là khóa ngẫu nhiên an toàn');
   });
 });
