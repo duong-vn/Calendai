@@ -299,9 +299,48 @@ describe('Home admin link visibility', () => {
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
     vi.stubGlobal('fetch', guestFetch);
-    render(<Home />);
+    const guestView = render(<Home />);
     await screen.findByRole('button', { name: 'Đăng xuất' });
     expect(guestFetch.mock.calls.some(([url]) => url === '/api/admin/config')).toBe(false);
     expect(screen.queryByRole('link', { name: 'Trang quản trị' })).not.toBeInTheDocument();
+    guestView.unmount();
+
+    // Admin still sees admin link when /api/admin/config returns 500 with isAdmin: true (missing AI env)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/auth/google/status') return authResponse('admin-1');
+        if (url === '/api/admin/config') {
+          return Response.json(
+            { error: 'Máy chủ chưa được cấu hình AI đầy đủ.', isAdmin: true },
+            { status: 500 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+    const adminDegradedView = render(<Home />);
+    expect(await screen.findByRole('link', { name: 'Trang quản trị' })).toHaveAttribute('href', '/admin');
+    adminDegradedView.unmount();
+
+    // 500 without isAdmin: true (e.g. broken SESSION_SECRET) keeps admin link hidden
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/auth/google/status') return authResponse('admin-1');
+        if (url === '/api/admin/config') {
+          return Response.json(
+            { error: 'Không thể xác thực phiên quản trị do lỗi cấu hình máy chủ.' },
+            { status: 500 }
+          );
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      })
+    );
+    render(<Home />);
+    await screen.findByRole('button', { name: 'Đăng xuất' });
+    await waitFor(() => {
+      expect(screen.queryByRole('link', { name: 'Trang quản trị' })).not.toBeInTheDocument();
+    });
   });
 });

@@ -4,7 +4,7 @@ import { exchangeCodeForTokens, GoogleOAuthError } from '@/lib/auth/google-oauth
 import { OAUTH_ERROR_MESSAGES, sanitizeGoogleCallbackErrorParam } from '@/lib/auth/oauth-error';
 import { OAUTH_STATE_COOKIE_NAME } from '@/lib/auth/session';
 import { setServerSession } from '@/lib/auth/server-session';
-import { getServerEnv } from '@/lib/env';
+import { getWebOAuthEnv } from '@/lib/env';
 
 export async function GET(request: Request) {
   const requestUrl = new URL(request.url);
@@ -36,14 +36,14 @@ export async function GET(request: Request) {
     // Xóa state cookie sau khi kiểm tra xong
     cookieStore.delete(OAUTH_STATE_COOKIE_NAME);
 
-    const env = getServerEnv();
+    const env = getWebOAuthEnv();
     const redirectUri = `${env.NEXT_PUBLIC_APP_URL}/api/auth/google/callback`;
 
     const { tokens, user } = await exchangeCodeForTokens(
       code,
       redirectUri,
-      env.GOOGLE_CLIENT_ID!,
-      env.GOOGLE_CLIENT_SECRET!
+      env.GOOGLE_CLIENT_ID,
+      env.GOOGLE_CLIENT_SECRET
     );
 
     await setServerSession({

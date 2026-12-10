@@ -72,7 +72,7 @@ export async function GET(request: Request) {
     );
   } catch {
     return NextResponse.json(
-      { error: 'Máy chủ chưa được cấu hình AI đầy đủ.' },
+      { error: 'Máy chủ chưa được cấu hình AI đầy đủ.', isAdmin: true },
       { status: 500, headers: { 'Cache-Control': 'no-store' } }
     );
   }
