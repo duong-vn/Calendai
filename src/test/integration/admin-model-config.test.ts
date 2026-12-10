@@ -1602,13 +1602,13 @@ describe('Admin model config & fallback integration', () => {
     activeCookieToken = undefined;
     expect(renderToStaticMarkup(await AdminPage())).toContain('403 — Không có quyền truy cập');
 
-    // 2. GET /api/admin/config returns 500 (not 403 { isAdmin: false }) for verified admin web cookie & mobile Bearer
+    // 2. GET /api/admin/config returns 500 with isAdmin: true (not 403 { isAdmin: false }) for verified admin web cookie & mobile Bearer
     activeCookieToken = adminCookie;
     const adminCookieGetJson = await assertNoLeakAndNoStore(
       await GET(new Request('https://calendai.tduong.online/api/admin/config')),
       500
     );
-    expect(adminCookieGetJson.isAdmin).toBeUndefined();
+    expect(adminCookieGetJson.isAdmin).toBe(true);
     expect(adminCookieGetJson.error).toBe('Máy chủ chưa được cấu hình AI đầy đủ.');
 
     activeCookieToken = undefined;
@@ -1620,7 +1620,7 @@ describe('Admin model config & fallback integration', () => {
       ),
       500
     );
-    expect(adminBearerGetJson.isAdmin).toBeUndefined();
+    expect(adminBearerGetJson.isAdmin).toBe(true);
     expect(adminBearerGetJson.error).toBe('Máy chủ chưa được cấu hình AI đầy đủ.');
 
     // Non-admin, tampered cookie, invalid Bearer, and guest still receive 403 { isAdmin: false }

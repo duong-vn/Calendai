@@ -111,12 +111,10 @@ export default function Home() {
     async function checkAdminStatus() {
       try {
         const res = await fetch('/api/admin/config', { signal: controller.signal });
-        if (!res.ok) {
-          if (!controller.signal.aborted) setIsAdmin(false);
-          return;
+        const data = (await res.json().catch(() => null)) as { isAdmin?: unknown } | null;
+        if (!controller.signal.aborted) {
+          setIsAdmin((res.ok || res.status === 500) && data?.isAdmin === true);
         }
-        const data = (await res.json()) as { isAdmin?: unknown };
-        if (!controller.signal.aborted) setIsAdmin(data?.isAdmin === true);
       } catch {
         if (!controller.signal.aborted) setIsAdmin(false);
       }

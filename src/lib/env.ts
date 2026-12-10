@@ -36,6 +36,36 @@ export function getSessionEnv(): SessionEnvConfig {
   return parsed.data;
 }
 
+export const WebOAuthEnvSchema = z.object({
+  SESSION_SECRET: SessionKeySchema.default(DEVELOPMENT_SESSION_KEY),
+  GOOGLE_CLIENT_ID: z.string().min(1, 'GOOGLE_CLIENT_ID không được để trống'),
+  GOOGLE_CLIENT_SECRET: z.string().min(1, 'GOOGLE_CLIENT_SECRET không được để trống'),
+  NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
+});
+
+export type WebOAuthEnvConfig = z.infer<typeof WebOAuthEnvSchema>;
+
+/**
+ * Validates Web Google OAuth environment variables without requiring AI provider env vars.
+ */
+export function getWebOAuthEnv(): WebOAuthEnvConfig {
+  const parsed = WebOAuthEnvSchema.safeParse({
+    SESSION_SECRET: getSessionSecret(),
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? '',
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET ?? '',
+    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
+  });
+
+  if (!parsed.success) {
+    const errorMessages = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join(', ');
+    throw new Error(`Cấu hình OAuth Google không hợp lệ: ${errorMessages}`);
+  }
+
+  return parsed.data;
+}
+
 export const EnvSchema = z.object({
   SESSION_SECRET: SessionKeySchema.default(DEVELOPMENT_SESSION_KEY),
   AI_API_KEY: z.string().min(1, 'AI_API_KEY không được để trống'),

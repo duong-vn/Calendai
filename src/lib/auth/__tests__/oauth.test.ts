@@ -295,12 +295,38 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(redirectUrl.searchParams.get('auth_error')).toBe('google_not_configured');
   });
 
-  it('masks internal env/server errors in GET /api/auth/google and never double-encodes auth_error', async () => {
+  it('starts Web Google OAuth normally when AI env vars are missing or invalid', async () => {
     vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
     vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
     vi.stubEnv('AI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
-    vi.stubEnv('AI_MODEL', 'gpt-4o-mini');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+    vi.stubEnv('AI_BASE_URL', 'not-a-url');
+
+    const res = await googleAuthStart(new Request('https://calendai.tduong.online/api/auth/google'));
+    expect(res.status).toBe(307);
+    const location = res.headers.get('location')!;
+    const authUrl = new URL(location);
+    expect(authUrl.origin).toBe('https://accounts.google.com');
+    expect(authUrl.pathname).toBe('/o/oauth2/v2/auth');
+    expect(authUrl.searchParams.get('client_id')).toBe('web-client-id');
+    expect(authUrl.searchParams.get('redirect_uri')).toBe(
+      'https://calendai.tduong.online/api/auth/google/callback'
+    );
+    expect(cookieMocks.set).toHaveBeenCalledWith(
+      OAUTH_STATE_COOKIE_NAME,
+      expect.any(String),
+      expect.objectContaining({ httpOnly: true, sameSite: 'lax', path: '/' })
+    );
+  });
+
+  it('masks internal env/server errors in GET /api/auth/google and never double-encodes auth_error', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+    vi.stubEnv('SESSION_SECRET', 'short-invalid-secret');
 
     const res = await googleAuthStart(new Request('https://calendai.tduong.online/api/auth/google'));
     expect(res.status).toBe(307);
@@ -311,7 +337,7 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(location).not.toContain('%25');
     expect(location).not.toContain('AI_API_KEY');
     expect(location).not.toContain('SESSION_SECRET');
-    expect(authError).not.toContain('AI_API_KEY');
+    expect(authError).not.toContain('SESSION_SECRET');
     expect(authError).not.toMatch(/%[0-9A-Fa-f]{2}/);
     expect(authError).toBe('Không thể khởi tạo đăng nhập Google lúc này. Vui lòng thử lại sau.');
   });
@@ -380,9 +406,9 @@ describe('Web OAuth routes auth_error handling', () => {
       'Vui lòng cấp quyền quản lý sự kiện Google Calendar rồi đăng nhập lại.'
     );
 
-    // 2. Internal server/config error (missing AI_API_KEY) is masked and single-encoded
-    vi.stubEnv('AI_API_KEY', '');
-    vi.stubEnv('OPENROUTER_API_KEY', '');
+    // 2. Internal server/config error (invalid production SESSION_SECRET) is masked and single-encoded
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('SESSION_SECRET', 'short-invalid-secret');
 
     const internalErrRes = await googleAuthCallback(
       new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
@@ -395,8 +421,10 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(internalErrLocation).not.toContain('%25');
     expect(internalErrLocation).not.toContain('AI_API_KEY');
     expect(internalErrLocation).not.toContain('SESSION_SECRET');
-    expect(internalAuthError).not.toContain('AI_API_KEY');
+    expect(internalAuthError).not.toContain('SESSION_SECRET');
     expect(internalAuthError).toBe('Xác thực Google thất bại. Vui lòng thử lại sau.');
+    vi.stubEnv('NODE_ENV', 'test');
+    vi.stubEnv('SESSION_SECRET', 'test-key-1234567890-abcdefghijklmnopqrstuvwxyz');
 
     // 3. Missing code/state and CSRF mismatch redirect with single-encoded Vietnamese messages
     const missingParamsRes = await googleAuthCallback(
@@ -493,6 +521,61 @@ describe('Web OAuth routes auth_error handling', () => {
       cookieMocks.set.mock.calls[0][1],
       'test-key-1234567890-abcdefghijklmnopqrstuvwxyz'
     );
+    expect(issuedSession?.emailVerified).toBe(true);
+  });
+
+  it('completes GET /api/auth/google/callback and creates a verified session when AI env vars are missing', async () => {
+    vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
+    vi.stubEnv('SESSION_SECRET', 'test-key-1234567890-abcdefghijklmnopqrstuvwxyz');
+    vi.stubEnv('AI_API_KEY', '');
+    vi.stubEnv('AI_MODEL', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_MODEL', '');
+    vi.stubEnv('AI_BASE_URL', 'not-a-url');
+
+    cookieMocks.get.mockImplementation((name: string) =>
+      name === OAUTH_STATE_COOKIE_NAME ? { value: 'valid-state' } : undefined
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn()
+        .mockResolvedValueOnce(
+          Response.json({
+            access_token: 'access-value',
+            refresh_token: 'refresh-value',
+            expires_in: 3600,
+            token_type: 'Bearer',
+            scope: 'https://www.googleapis.com/auth/calendar.events',
+          })
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            id: 'admin-google-id',
+            email: 'admin@company.com',
+            name: 'Admin',
+            verified_email: true,
+          })
+        )
+    );
+
+    const res = await googleAuthCallback(
+      new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
+    );
+    expect(res.status).toBe(307);
+    const redirectUrl = new URL(res.headers.get('location')!);
+    expect(redirectUrl.pathname).toBe('/');
+    expect(redirectUrl.searchParams.get('auth_success')).toBe('true');
+    expect(redirectUrl.searchParams.get('auth_error')).toBeNull();
+    expect(cookieMocks.delete).toHaveBeenCalledWith(OAUTH_STATE_COOKIE_NAME);
+    expect(cookieMocks.set).toHaveBeenCalledTimes(1);
+    const issuedSession = await decryptSession(
+      cookieMocks.set.mock.calls[0][1],
+      'test-key-1234567890-abcdefghijklmnopqrstuvwxyz'
+    );
+    expect(issuedSession?.user.email).toBe('admin@company.com');
     expect(issuedSession?.emailVerified).toBe(true);
   });
 });
