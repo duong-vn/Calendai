@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isEventInTimeRange } from '../date-range';
 import {
   CalendarPermissionError,
   CalendarUnauthorizedError,
@@ -20,9 +19,12 @@ describe('Google Calendar Service Layer', () => {
   });
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-10-12T00:00:00+07:00'));
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -526,7 +528,6 @@ describe('Google Calendar Service Layer', () => {
       maxResults: 10,
       timeMin,
       timeMax,
-      filter: (event) => isEventInTimeRange(event, timeMin, timeMax),
     });
 
     expect(events).toEqual([
@@ -579,8 +580,10 @@ describe('Google Calendar Service Layer', () => {
     const events = await listGoogleCalendarEvents('valid-token', { maxResults: 3 });
 
     expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(new URL(mockFetch.mock.calls[1][0]).searchParams.get('pageToken')).toBe('page-2');
-    expect(new URL(mockFetch.mock.calls[2][0]).searchParams.get('pageToken')).toBe('page-3');
+    const [first, second, third] = mockFetch.mock.calls.map(([url]) => new URL(url).searchParams);
+    expect([first, second, third].map(params => params.get('timeZone'))).toEqual(Array(3).fill('Asia/Ho_Chi_Minh'));
+    expect(second.get('pageToken')).toBe('page-2');
+    expect(third.get('pageToken')).toBe('page-3');
     expect(events.map((event) => event.id)).toEqual(['evt-1', 'evt-2', 'evt-3']);
   });
 

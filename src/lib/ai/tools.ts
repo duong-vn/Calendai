@@ -258,7 +258,6 @@ export function createCalendarTools(
                 timeMin,
                 timeMax,
                 paginate: true,
-                filter: (event) => isEventInTimeRange(event, timeMin, timeMax),
               });
               return {
                 success: true,
@@ -286,7 +285,6 @@ export function createCalendarTools(
                 timeMin,
                 timeMax,
                 paginate: true,
-                filter: (event) => isEventInTimeRange(event, timeMin, timeMax),
               });
             } catch (error) {
               if (!(error instanceof CalendarUnauthorizedError)) {
@@ -298,7 +296,6 @@ export function createCalendarTools(
                 timeMin,
                 timeMax,
                 paginate: true,
-                filter: (event) => isEventInTimeRange(event, timeMin, timeMax),
               });
             }
 

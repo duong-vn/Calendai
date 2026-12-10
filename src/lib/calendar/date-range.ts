@@ -119,17 +119,17 @@ function parseEventBoundaryMs(value: string, isAllDay: boolean): number {
 }
 
 /**
- * Checks whether an event overlaps the half-open query window `[timeMin, timeMax)`.
+ * Checks whether an event overlaps `[timeMin, timeMax)`, with no upper bound if omitted.
  * All-day `YYYY-MM-DD` bounds are interpreted at Vietnam midnight (`+07:00`).
  */
 export function isEventInTimeRange(
   event: Pick<UpcomingEventItem, 'start' | 'end' | 'isAllDay'>,
   timeMin: string,
-  timeMax: string
+  timeMax?: string
 ): boolean {
   const windowStartMs = Date.parse(timeMin);
-  const windowEndMs = Date.parse(timeMax);
-  if (!Number.isFinite(windowStartMs) || !Number.isFinite(windowEndMs)) {
+  const windowEndMs = timeMax === undefined ? Infinity : Date.parse(timeMax);
+  if (!Number.isFinite(windowStartMs) || Number.isNaN(windowEndMs)) {
     return true;
   }
 

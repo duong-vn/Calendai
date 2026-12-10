@@ -9,11 +9,10 @@ import {
   executeWithCalendarAuth,
 } from '@/lib/calendar/calendar-auth';
 import {
-  getVietnamThisWeekRange, getVietnamTodayRange, isEventInTimeRange, VIETNAM_DAY_MS, VIETNAM_UTC_OFFSET,
+  getVietnamThisWeekRange, isEventInTimeRange, VIETNAM_UTC_OFFSET,
 } from '@/lib/calendar/date-range';
 import { listGoogleCalendarEvents } from '@/lib/calendar/google-calendar-service';
 import { listMockCalendarEvents } from '@/lib/calendar/mock-calendar-service';
-import type { UpcomingEventItem } from '@/lib/calendar/types';
 import { isGoogleConfigured } from '@/lib/env';
 
 export async function GET(request: Request) {
@@ -31,9 +30,6 @@ export async function GET(request: Request) {
     if (week !== null && (!range || range.timeMin.slice(0, 10) !== week)) {
       return NextResponse.json({ success: false, error: 'Ngày bắt đầu tuần phải là Thứ Hai (YYYY-MM-DD).' }, { status: 400 });
     }
-    const withinWeek = (events: UpcomingEventItem[]) => range
-      ? events.filter(event => isEventInTimeRange(event, range.timeMin, range.timeMax))
-      : events;
     session = await getServerSession(request);
 
     if (session) {
@@ -41,15 +37,14 @@ export async function GET(request: Request) {
         listGoogleCalendarEvents(accessToken, range ? {
           pageSize: 250,
           paginate: true,
-          // Google filters all-day events in the calendar's own timezone.
-          timeMin: getVietnamTodayRange(new Date(Date.parse(range.timeMin) - VIETNAM_DAY_MS)).timeMin,
-          timeMax: getVietnamTodayRange(new Date(Date.parse(range.timeMax) + VIETNAM_DAY_MS)).timeMin,
+          timeMin: range.timeMin,
+          timeMax: range.timeMax,
         } : { maxResults, paginate: true })
       );
       return NextResponse.json({
         success: true,
         mode: 'google',
-        events: withinWeek(events),
+        events,
       }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
@@ -58,7 +53,9 @@ export async function GET(request: Request) {
       return NextResponse.json({
         success: true,
         mode: 'mock',
-        events: range ? withinWeek(mockEvents) : mockEvents.slice(0, maxResults),
+        events: range
+          ? mockEvents.filter(event => isEventInTimeRange(event, range.timeMin, range.timeMax))
+          : mockEvents.slice(0, maxResults),
       });
     }
 

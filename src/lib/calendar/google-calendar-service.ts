@@ -6,6 +6,7 @@ import {
   isCalendarPermissionResponse,
   isGoogleCalendarPermissionError,
 } from './calendar-auth';
+import { isEventInTimeRange, VIETNAM_DAY_MS, VIETNAM_TIME_ZONE } from './date-range';
 import { DEFAULT_REMINDER_MINUTES } from './reminders';
 import type {
   CalendarEventResult,
@@ -255,8 +256,6 @@ export interface ListGoogleCalendarEventsOptions {
   timeMin?: string;
   timeMax?: string;
   paginate?: boolean;
-  /** Applied before counting toward `maxResults` so post-filtering does not yield short/empty pages. */
-  filter?: (event: UpcomingEventItem) => boolean;
 }
 
 function extractSafeMeetLink(event: GoogleApiEventResponse): string | undefined {
@@ -314,16 +313,18 @@ export async function listGoogleCalendarEvents(
     return [];
   }
 
+  // Google matches all-day dates in the calendar's timezone, even with a response timezone.
   const queryParams = new URLSearchParams({
     calendarId: 'primary',
     maxResults: String(pageSize),
-    timeMin,
+    timeMin: new Date(Date.parse(timeMin) - VIETNAM_DAY_MS).toISOString(),
+    timeZone: VIETNAM_TIME_ZONE,
     singleEvents: 'true',
     orderBy: 'startTime',
   });
 
   if (options.timeMax) {
-    queryParams.set('timeMax', options.timeMax);
+    queryParams.set('timeMax', new Date(Date.parse(options.timeMax) + VIETNAM_DAY_MS).toISOString());
   }
 
   const events: UpcomingEventItem[] = [];
@@ -360,7 +361,7 @@ export async function listGoogleCalendarEvents(
 
     for (const rawEvent of data.items ?? []) {
       const mapped = mapGoogleCalendarEvent(rawEvent);
-      if (options.filter && !options.filter(mapped)) continue;
+      if (!isEventInTimeRange(mapped, timeMin, options.timeMax)) continue;
       events.push(mapped);
       if (maxEvents !== undefined && events.length >= maxEvents) {
         return events;
