@@ -19,7 +19,7 @@ const FORBIDDEN_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   let session = null;
 

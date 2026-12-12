@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { APICallError, simulateReadableStream } from 'ai';
 import { MockLanguageModelV1 } from 'ai/test';
+import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -173,9 +174,20 @@ describe('Admin model config & fallback integration', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  it('blocks guest and non-admin requests to /api/admin/config and /admin middleware with 403 and enforces POST guards', async () => {
+  it.each([
+    ['/admin', true],
+    ['/admin/settings', true],
+    ['/administrator', false],
+    ['/api/admin/config', false],
+  ])('matches %s for the admin proxy: %s', async (url, matches) => {
+    const { config } = await import('@/proxy');
+
+    expect(unstable_doesMiddlewareMatch({ config, nextConfig: {}, url })).toBe(matches);
+  });
+
+  it('blocks guest and non-admin requests to /api/admin/config and /admin proxy with 403 and enforces POST guards', async () => {
     const { GET, POST } = await import('@/app/api/admin/config/route');
-    const { middleware } = await import('@/middleware');
+    const { proxy } = await import('@/proxy');
 
     // 1. Guest GET/POST -> 403
     const guestGet = await GET(new Request('https://calendai.tduong.online/api/admin/config'));
@@ -195,12 +207,13 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(guestPost.status).toBe(403);
 
-    // 2. Non-admin cookie -> middleware returns 403, API returns 403
+    // 2. Non-admin cookie -> proxy returns 403, API returns 403
     const userCookie = await encryptSession(makeSession('member@example.com', 'u-member'), TEST_SECRET);
-    const mwGuest = await middleware(new NextRequest('https://calendai.tduong.online/admin'));
+    const mwGuest = await proxy(new NextRequest('https://calendai.tduong.online/admin'));
     expect(mwGuest.status).toBe(403);
+    expect(mwGuest.headers.get('cache-control')).toBe('no-store');
 
-    const mwMember = await middleware(
+    const mwMember = await proxy(
       new NextRequest('https://calendai.tduong.online/admin', {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${userCookie}` },
       })
@@ -229,10 +242,10 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(memberPost.status).toBe(403);
 
-    // 3. Admin cookie passes middleware and enforces 415/403 CSRF guards on POST
+    // 3. Admin cookie passes proxy and enforces 415/403 CSRF guards on POST
     const adminCookie = await encryptSession(makeSession('secondadmin@example.com', 'u-admin'), TEST_SECRET);
     activeCookieToken = adminCookie;
-    const mwAdmin = await middleware(
+    const mwAdmin = await proxy(
       new NextRequest('https://calendai.tduong.online/admin', {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminCookie}` },
       })
@@ -814,7 +827,7 @@ describe('Admin model config & fallback integration', () => {
 
     const { GET: googleAuthCallback } = await import('@/app/api/auth/google/callback/route');
     const { GET, POST } = await import('@/app/api/admin/config/route');
-    const { middleware } = await import('@/middleware');
+    const { proxy } = await import('@/proxy');
 
     const tokenGrant = {
       access_token: 'google-access-token',
@@ -851,7 +864,7 @@ describe('Admin model config & fallback integration', () => {
       expect(cookieSetMock).not.toHaveBeenCalled();
       expect(activeCookieToken).toBeUndefined();
 
-      const mwRes = await middleware(
+      const mwRes = await proxy(
         new NextRequest(
           'https://calendai.tduong.online/admin',
           activeCookieToken
@@ -916,7 +929,7 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(activeCookieToken).toBeDefined();
 
-    const mwAllowed = await middleware(
+    const mwAllowed = await proxy(
       new NextRequest('https://calendai.tduong.online/admin', {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
       })
@@ -935,7 +948,7 @@ describe('Admin model config & fallback integration', () => {
     const { GET: authStatusGet } = await import('@/app/api/auth/google/status/route');
     const { GET, POST } = await import('@/app/api/admin/config/route');
     const { getValidAccessToken } = await import('@/lib/auth/server-session');
-    const { middleware } = await import('@/middleware');
+    const { proxy } = await import('@/proxy');
 
     // 1. Pre-fix legacy web session (lacking emailVerified) with an admin email
     const preFixSession: SessionData = {
@@ -961,7 +974,7 @@ describe('Admin model config & fallback integration', () => {
     // Privileged admin access is denied prior to token refresh
     expect(
       (
-        await middleware(
+        await proxy(
           new NextRequest('https://calendai.tduong.online/admin', {
             headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
           })
@@ -1007,7 +1020,7 @@ describe('Admin model config & fallback integration', () => {
 
     expect(
       (
-        await middleware(
+        await proxy(
           new NextRequest('https://calendai.tduong.online/admin', {
             headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
           })
@@ -1025,7 +1038,7 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(
       (
-        await middleware(
+        await proxy(
           new NextRequest('https://calendai.tduong.online/admin', {
             headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
           })
@@ -1048,7 +1061,7 @@ describe('Admin model config & fallback integration', () => {
     activeCookieToken = await encryptSession(verifiedSession, TEST_SECRET);
     expect(
       (
-        await middleware(
+        await proxy(
           new NextRequest('https://calendai.tduong.online/admin', {
             headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
           })
@@ -1075,7 +1088,7 @@ describe('Admin model config & fallback integration', () => {
     expect((await decryptSession(activeCookieToken!, TEST_SECRET))?.emailVerified).toBe(true);
     expect(
       (
-        await middleware(
+        await proxy(
           new NextRequest('https://calendai.tduong.online/admin', {
             headers: { cookie: `${SESSION_COOKIE_NAME}=${activeCookieToken}` },
           })
@@ -1567,7 +1580,7 @@ describe('Admin model config & fallback integration', () => {
     vi.stubEnv('OPENROUTER_API_KEY', '');
     vi.stubEnv('OPENROUTER_MODEL', '');
 
-    const { middleware } = await import('@/middleware');
+    const { proxy } = await import('@/proxy');
     const AdminPage = (await import('@/app/admin/page')).default;
     const { GET, POST } = await import('@/app/api/admin/config/route');
 
@@ -1584,7 +1597,7 @@ describe('Admin model config & fallback integration', () => {
     };
 
     // 1. AdminPage renders envLoadError instead of crashing 500 when AI env vars are missing
-    const mwAdmin = await middleware(
+    const mwAdmin = await proxy(
       new NextRequest('https://calendai.tduong.online/admin', {
         headers: { cookie: `${SESSION_COOKIE_NAME}=${adminCookie}` },
       })
@@ -1690,12 +1703,12 @@ describe('Admin model config & fallback integration', () => {
     );
     expect(adminPostMissingAi.isAdmin).toBeUndefined();
 
-    // 3. Invalid SESSION_SECRET in production fails closed on middleware/AdminPage and returns 500 (not 403) on GET/POST /api/admin/config
+    // 3. Invalid SESSION_SECRET in production fails closed on proxy/AdminPage and returns 500 (not 403) on GET/POST /api/admin/config
     for (const badSecret of ['short-invalid-secret', DEVELOPMENT_SESSION_KEY]) {
       vi.stubEnv('NODE_ENV', 'production');
       vi.stubEnv('SESSION_SECRET', badSecret);
 
-      const mwBadSecret = await middleware(
+      const mwBadSecret = await proxy(
         new NextRequest('https://calendai.tduong.online/admin', {
           headers: { cookie: `${SESSION_COOKIE_NAME}=${adminCookie}` },
         })
