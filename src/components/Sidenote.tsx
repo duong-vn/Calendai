@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Cpu,
   Info,
   MessageSquarePlus,
   Sparkles,
@@ -117,12 +116,6 @@ export function Sidenote({
             <CheckCircle2 className="h-3.5 w-3.5 text-[#2d8a57] dark:text-[#34d399] shrink-0 mt-0.5" />
             <span>
               <strong className="text-[#2b1f17] dark:text-[#f5ebd9]">Đóng dấu xác nhận</strong>: Luôn hiển thị bản xem trước trước khi ghi lên lịch.
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <Cpu className="h-3.5 w-3.5 text-[#d49439] dark:text-[#fbbf24] shrink-0 mt-0.5" />
-            <span>
-              <strong className="text-[#2b1f17] dark:text-[#f5ebd9]">Đổi mô hình AI</strong>: Tùy biến bộ não AI theo sở thích của bạn.
             </span>
           </li>
         </ul>
