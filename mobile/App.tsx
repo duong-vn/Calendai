@@ -311,6 +311,8 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
           setMessages(beforeRequest.current);
         }
         setRejectedStatus(response.status);
+      } else if (!response.ok) {
+        return;
       }
       beforeRequest.current = null;
     },
@@ -342,17 +344,15 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
   const requestChat = async (request: () => Promise<unknown>, fallback: string) => {
     if (isLoading || sendGuard.current) return;
     sendGuard.current = true;
-    beforeRequest.current = messagesRef.current;
+    // A retry can still contain an optimistic turn from an earlier failed request.
+    beforeRequest.current ??= messagesRef.current;
     setLocalError('');
     setRejectedStatus(null);
     try { await request(); }
     catch (err) {
       if (mounted.current) setLocalError(formatChatErrorMessage(err, fallback));
     }
-    finally {
-      beforeRequest.current = null;
-      sendGuard.current = false;
-    }
+    finally { sendGuard.current = false; }
   };
   const send = () => {
     const content = input.trim();

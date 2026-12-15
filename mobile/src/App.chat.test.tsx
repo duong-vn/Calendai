@@ -246,9 +246,9 @@ describe('Mobile chat request limits', () => {
   }
 
   afterEach(async () => {
+    jest.useRealTimers();
     if (tree) act(() => tree.unmount());
     await flush(4);
-    jest.useRealTimers();
   });
 
   it('blocks the next request at 200 messages and advises starting a new conversation', async () => {
@@ -299,6 +299,47 @@ describe('Mobile chat request limits', () => {
     await waitFor(() => expect(collectText(tree)).toContain('Đã nhận tin nhắn mới.'));
     expect(fetch).toHaveBeenCalledTimes(2);
     expect((await loadConversation(null, conversation.id)).messages.map(message => message.content)).not.toContain(rejected);
+  });
+
+  it.each([400, 413])('discards the unaccepted turn when a network retry returns HTTP %i', async (status) => {
+    const conversation = await openConversation(2);
+    const rejected = 'Tin nhắn chưa được chấp nhận';
+    const valid = 'Tin nhắn ngắn hơn';
+    const fetch = jest.mocked(expoFetch);
+    fetch.mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse({ error: 'Dữ liệu không hợp lệ' }, status))
+      .mockImplementationOnce(async (_url, init) => {
+        const { messages } = JSON.parse(String(init?.body)) as { messages: { content: string }[] };
+        if (messages.map(message => message.content).join('|') !== `Nội dung đã lưu 1|Nội dung đã lưu 2|${valid}`) {
+          return jsonResponse({ error: 'Hội thoại vẫn không hợp lệ' }, status);
+        }
+        return dataStreamResponse([
+          formatDataStreamPart('text', 'Đã nhận tin nhắn ngắn hơn.'),
+          formatDataStreamPart('finish_message', { finishReason: 'stop' }),
+        ]);
+      });
+    const retry = () => tree.root.findAllByType(Action).find(node => node.props.label === 'Thử lại phản hồi');
+    const savedContents = async () => (await loadConversation(null, conversation.id)).messages.map(message => message.content);
+    const previous = ['Nội dung đã lưu 1', 'Nội dung đã lưu 2'];
+
+    jest.useFakeTimers();
+    await send(rejected);
+    expect(collectText(tree)).toContain(rejected);
+    await act(async () => { await jest.advanceTimersByTimeAsync(700); });
+    const afterNetworkFailure = await savedContents();
+
+    await act(async () => { retry()!.props.onPress(); });
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body)).messages).toContainEqual(expect.objectContaining({ content: rejected }));
+    expect(collectText(tree)).not.toContain(rejected);
+    expect(retry()).toBeUndefined();
+    await act(async () => { await jest.advanceTimersByTimeAsync(700); });
+    expect(afterNetworkFailure).toEqual(previous);
+    expect(await savedContents()).toEqual(previous);
+
+    await send(valid);
+    await act(async () => { await jest.advanceTimersByTimeAsync(700); });
+    expect(collectText(tree)).toContain('Đã nhận tin nhắn ngắn hơn.');
+    expect(await savedContents()).toEqual([...previous, valid, 'Đã nhận tin nhắn ngắn hơn.']);
   });
 });
 
