@@ -22,6 +22,8 @@ import { ReminderSettings } from './src/components/ReminderSettings';
 import { loadReminderMinutes, saveReminderMinutes } from './src/services/reminders';
 import { DEFAULT_REMINDER_MINUTES } from './src/types';
 
+// Keep in sync with the /api/chat message limit on the server.
+const MAX_CHAT_MESSAGES = 200;
 const messageKey = (message: Message) => message.id;
 const PROMPTS = ['Họp nhóm lúc 9h sáng mai trong 1 tiếng, có Google Meet', 'Xem các cuộc họp sắp tới', 'Hẹn cà phê chiều thứ Sáu lúc 15h'];
 type Page = 'history' | 'upcoming' | 'help' | 'account' | null;
@@ -295,22 +297,40 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
     return run;
   }, []);
   const sendGuard = useRef(false);
-  const { messages, input, setInput, append, reload, stop, isLoading, error } = useChat({
+  const beforeRequest = useRef<Message[] | null>(null);
+  const [rejectedStatus, setRejectedStatus] = useState<400 | 413 | null>(null);
+  const { messages, setMessages, input, setInput, append, reload, stop, isLoading, error } = useChat({
     api: `${API_ORIGIN}/api/chat`, id: `${user?.id || 'guest'}:${initial.id}`,
     initialMessages: initial.messages, fetch: user ? authClient.fetch : nativeFetch, credentials: 'omit',
     experimental_throttle: 60, maxSteps: 5, streamProtocol: 'data', keepLastMessageOnError: true,
+    onResponse: (response): void => {
+      if (!mounted.current) return;
+      if (response.status === 400 || response.status === 413) {
+        if (beforeRequest.current) {
+          messagesRef.current = beforeRequest.current;
+          setMessages(beforeRequest.current);
+        }
+        setRejectedStatus(response.status);
+      } else if (!response.ok) {
+        return;
+      }
+      beforeRequest.current = null;
+    },
   });
   messagesRef.current = messages;
+  const atMessageLimit = messages.length >= MAX_CHAT_MESSAGES;
   const snapshot = useCallback((): ChatSession => {
-    const first = messagesRef.current.find(message => message.role === 'user');
-    return { ...initial, messages: messagesRef.current, confirmed: confirmedRef.current, submitted: submittedRef.current, title: first?.content.slice(0, 70) || initial.title, updatedAt: Date.now() };
+    // Do not save an optimistic message before the server has checked the request.
+    const history = beforeRequest.current ?? messagesRef.current;
+    const first = history.find(message => message.role === 'user');
+    return { ...initial, messages: history, confirmed: confirmedRef.current, submitted: submittedRef.current, title: first?.content.slice(0, 70) || initial.title, updatedAt: Date.now() };
   }, [initial]);
   const persist = useCallback(() => enqueueMutation(() => onChangeRef.current(snapshot())), [enqueueMutation, snapshot]);
   useEffect(() => {
     if (!messages.length) return;
     const timeout = setTimeout(() => { void persist().catch(() => { if (mounted.current) setLocalError('Chưa lưu được lịch sử trên thiết bị. Vui lòng thử lại trước khi chuyển chat.'); }); }, 600);
     return () => clearTimeout(timeout);
-  }, [messages, confirmed, submitted, persist]);
+  }, [messages, isLoading, confirmed, submitted, persist]);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => { if (state !== 'active') { stop(); void persist().catch(() => { if (mounted.current) setLocalError('Chưa lưu được lịch sử trên thiết bị.'); }); } });
     return () => {
@@ -321,15 +341,26 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
     };
   }, [stop, persist]);
   useEffect(() => { if (blocked) stop(); }, [blocked, stop]);
-  const send = async (text = input) => {
-    const content = text.trim();
-    if (!content || isLoading || sendGuard.current) return;
-    sendGuard.current = true; setLocalError(''); setInput('');
-    try { await append({ role: 'user', content }); }
+  const requestChat = async (request: () => Promise<unknown>, fallback: string) => {
+    if (isLoading || sendGuard.current) return;
+    sendGuard.current = true;
+    // A retry can still contain an optimistic turn from an earlier failed request.
+    beforeRequest.current ??= messagesRef.current;
+    setLocalError('');
+    setRejectedStatus(null);
+    try { await request(); }
     catch (err) {
-      if (mounted.current) setLocalError(formatChatErrorMessage(err, 'Chưa gửi được tin nhắn. Bạn có thể thử lại.'));
+      if (mounted.current) setLocalError(formatChatErrorMessage(err, fallback));
     }
     finally { sendGuard.current = false; }
+  };
+  const send = () => {
+    const content = input.trim();
+    if (!content || atMessageLimit) return;
+    void requestChat(() => {
+      setInput('');
+      return append({ role: 'user', content });
+    }, 'Chưa gửi được tin nhắn. Bạn có thể thử lại.');
   };
   const onSubmit = useCallback((proposal: MeetingProposal) => enqueueMutation(async () => {
     const firstAttempt = !submittedRef.current[proposal.proposalId];
@@ -391,11 +422,16 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
       {isLoading && <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}><ActivityIndicator color={colors.accent} /><Copy style={{ color: colors.muted }}>Calendai đang suy nghĩ…</Copy></View>}
       {Boolean(error || localError) && <Panel style={{ gap: 12 }}>
         <Copy accessibilityRole="alert" style={{ color: colors.danger }}>
-          {formatChatErrorMessage(localError || error)}
+          {localError || (rejectedStatus === 400
+            ? 'Tin nhắn không hợp lệ. Vui lòng rút gọn nội dung hoặc bắt đầu cuộc trò chuyện mới.'
+            : rejectedStatus === 413
+              ? 'Hội thoại quá dài. Vui lòng rút gọn tin nhắn hoặc bắt đầu cuộc trò chuyện mới.'
+              : formatChatErrorMessage(error))}
         </Copy>
-        <Action label="Thử lại phản hồi" disabled={isLoading} onPress={() => { setLocalError(''); void reload().catch(err => setLocalError(formatChatErrorMessage(err, 'Vẫn chưa nhận được phản hồi. Vui lòng thử lại sau.'))); }} />
+        {rejectedStatus === null && <Action label="Thử lại phản hồi" disabled={isLoading} onPress={() => { void requestChat(() => reload(), 'Vẫn chưa nhận được phản hồi. Vui lòng thử lại sau.'); }} />}
       </Panel>}
       </>} />
-    <VoiceAssistantBar value={input} onChange={setInput} onSend={() => { void send(); }} isLoading={isLoading} disabled={false} onStop={stop} voiceEnabled={!blocked} />
+    {!isLoading && atMessageLimit && <Copy accessibilityRole="alert" style={{ color: colors.danger, paddingHorizontal: 16 }}>Hội thoại đã đạt giới hạn {MAX_CHAT_MESSAGES} tin nhắn. Vui lòng bắt đầu cuộc trò chuyện mới.</Copy>}
+    <VoiceAssistantBar value={input} onChange={setInput} onSend={send} isLoading={isLoading} disabled={atMessageLimit} onStop={stop} voiceEnabled={!blocked} />
   </View>;
 }
