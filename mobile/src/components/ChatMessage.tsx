@@ -70,9 +70,13 @@ export const ChatMessage = memo(function ChatMessage({ message, confirmed, submi
       if (tool.toolName === 'listUpcomingEvents') {
         const result: unknown = tool.result;
         if (!isRecord(result) || result.success !== true || result.mode === 'mock' || !Array.isArray(result.events)) {
-          const errorMessage = isRecord(result) && result.code === 'SESSION_REFRESH_REQUIRED'
-            ? 'Phiên truy cập Google Calendar cần được làm mới. Vui lòng mở Lịch sắp tới hoặc đăng nhập lại Google rồi thử lại.'
-            : 'Không lấy được lịch thật. Kiểm tra kết nối Google rồi thử lại.';
+          const code = isRecord(result) ? result.code : undefined;
+          let errorMessage = 'Không lấy được lịch thật. Kiểm tra kết nối Google rồi thử lại.';
+          if (code === 'google_calendar_permission_required') {
+            errorMessage = 'Chưa đủ quyền Google Calendar. Vui lòng đăng nhập lại và cấp quyền.';
+          } else if (code === 'SESSION_REFRESH_REQUIRED') {
+            errorMessage = 'Phiên truy cập Google Calendar cần được làm mới. Vui lòng mở Lịch sắp tới hoặc đăng nhập lại Google rồi thử lại.';
+          }
           return <Copy key={tool.toolCallId} style={{ color: colors.danger }}>{errorMessage}</Copy>;
         }
         try {

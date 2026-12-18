@@ -4,6 +4,7 @@ import { GoogleOAuthError } from '@/lib/auth/google-oauth';
 import { getValidAccessToken } from '@/lib/auth/server-session';
 import type { SessionData } from '@/lib/auth/types';
 import {
+  CalendarPermissionError,
   CalendarUnauthorizedError,
   isBearerSessionRequest,
 } from '@/lib/calendar/calendar-auth';
@@ -156,7 +157,6 @@ function isReauthorizationFailure(error: unknown): boolean {
   if (error && typeof error === 'object' && 'code' in error) {
     return (
       error.code === 'google_reauthorization_required' ||
-      error.code === 'google_calendar_permission_required' ||
       error.code === 'UNAUTHORIZED'
     );
   }
@@ -339,6 +339,12 @@ export function createCalendarTools(
             error: 'Chưa kết nối tài khoản Google. Vui lòng kết nối tài khoản ở góc trên trang web.',
           };
         } catch (error) {
+          if (
+            error instanceof CalendarPermissionError ||
+            (error instanceof GoogleOAuthError && error.code === 'google_calendar_permission_required')
+          ) {
+            return { success: false, code: error.code, error: error.message };
+          }
           if (isBearer && error instanceof CalendarUnauthorizedError) {
             return {
               success: false,

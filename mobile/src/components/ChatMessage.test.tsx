@@ -62,7 +62,10 @@ it('shows an interrupted tool as incomplete after streaming stops, including whe
   act(() => tree.unmount());
 });
 
-it('shows session refresh guidance when listUpcomingEvents signals SESSION_REFRESH_REQUIRED', () => {
+it.each([
+  ['SESSION_REFRESH_REQUIRED', 'Vui lòng làm mới phiên.', /Lịch sắp tới.*đăng nhập lại/],
+  ['google_calendar_permission_required', 'Chưa đủ quyền.', /Google Calendar.*đăng nhập lại.*cấp quyền/],
+] as const)('shows recovery guidance when listUpcomingEvents signals %s', (code, error, guidance) => {
   const props = { confirmed: {}, submitted: {}, disabled: false, onSubmit: jest.fn(), onCreated: jest.fn(), onEdit: jest.fn() };
   const refreshMsg: Message = {
     id: 'upcoming-401',
@@ -73,14 +76,13 @@ it('shows session refresh guidance when listUpcomingEvents signals SESSION_REFRE
       toolCallId: 'call-upcoming-401',
       toolName: 'listUpcomingEvents',
       args: { range: 'today' },
-      result: { success: false, code: 'SESSION_REFRESH_REQUIRED', error: 'Vui lòng làm mới phiên.' },
+      result: { success: false, code, error },
     }],
   };
   let tree!: ReactTestRenderer;
   act(() => { tree = create(<ChatMessage {...props} message={refreshMsg} />); });
   const text = tree.root.findAllByType(Copy).map(node => JSON.stringify(node.props.children)).join(' ');
-  expect(text).toContain('Lịch sắp tới');
-  expect(text).toContain('đăng nhập lại');
+  expect(text).toMatch(guidance);
   act(() => tree.unmount());
 });
 
