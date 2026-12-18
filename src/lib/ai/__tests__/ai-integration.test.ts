@@ -687,6 +687,47 @@ describe('AI & LLM Integration Layer', () => {
       };
     }
 
+    it.each(['Web', 'Mobile'] as const)('preserves Google Calendar permission errors for %s lookups', async (client) => {
+      const session = client === 'Web' ? createWebSessionWithRefresh('valid-refresh') : createMobileBearerSession();
+      const fetchMock = vi.fn().mockResolvedValue(Response.json({
+        error: { code: 403, message: 'Internal Google diagnostic', errors: [{ reason: 'insufficientPermissions' }] },
+      }, { status: 403 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await createCalendarTools(session, session.tokens.accessToken).listUpcomingEvents.execute?.(
+        { range: 'today' }, { toolCallId: 'lookup-permission', messages: [] },
+      );
+
+      expect(result).toEqual({
+        success: false,
+        code: 'google_calendar_permission_required',
+        error: expect.stringMatching(/Google Calendar.*cấp quyền/),
+      });
+      expect(JSON.stringify(result)).not.toContain('Internal Google diagnostic');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves the permission error when a Web refresh returns a token without Calendar scope', async () => {
+      vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
+      vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+      const fetchMock = vi.fn(async (url: string) => url === 'https://oauth2.googleapis.com/token'
+        ? Response.json({ access_token: 'reduced-scope-access', expires_in: 3600, token_type: 'Bearer', scope: 'openid email profile' })
+        : Response.json({ error: { code: 401, message: 'Invalid Credentials' } }, { status: 401 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const session = createWebSessionWithRefresh('valid-refresh');
+
+      const result = await createCalendarTools(session, session.tokens.accessToken).listUpcomingEvents.execute?.(
+        { range: 'today' }, { toolCallId: 'lookup-refresh-permission', messages: [] },
+      );
+
+      expect(result).toEqual({
+        success: false,
+        code: 'google_calendar_permission_required',
+        error: expect.stringMatching(/cấp quyền.*Google Calendar|Google Calendar.*cấp quyền/i),
+      });
+      expect(fetchMock.mock.calls.map(([url]) => new URL(url).host)).toEqual(['www.googleapis.com', 'oauth2.googleapis.com']);
+    });
+
     it('refreshes Web access token once when Google Calendar returns 401 and succeeds on retry', async () => {
       vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
       vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
