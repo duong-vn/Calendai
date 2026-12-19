@@ -48,6 +48,18 @@ describe('Environment Config', () => {
     expect(env.NEXT_PUBLIC_APP_URL).toBe('http://localhost:3000');
   });
 
+  it.each(['/', '///'])('removes trailing slashes (%s) from server base URLs', (suffix) => {
+    process.env.AI_API_KEY = 'test-key';
+    process.env.AI_MODEL = 'test-model';
+    process.env.AI_BASE_URL = `https://ai.example.test/api/v1${suffix}`;
+    process.env.NEXT_PUBLIC_APP_URL = `https://app.example.test${suffix}`;
+
+    expect(getServerEnv()).toMatchObject({
+      AI_BASE_URL: 'https://ai.example.test/api/v1',
+      NEXT_PUBLIC_APP_URL: 'https://app.example.test',
+    });
+  });
+
   it('parses optional AI_FALLBACK_MODEL and ADMIN_EMAILS', () => {
     process.env.AI_API_KEY = 'test-key';
     process.env.AI_MODEL = 'primary-model';

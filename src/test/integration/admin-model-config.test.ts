@@ -1236,6 +1236,26 @@ describe('Admin model config & fallback integration', () => {
     });
   });
 
+  it.each(['/', '///'])('uses the provider catalog URL without extra slashes (%s)', async (suffix) => {
+    vi.stubEnv('AI_BASE_URL', `https://ai.example.test/api/v1${suffix}`);
+    activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ data: [{ id: 'provider/v1', name: 'Model V1' }] })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { GET } = await import('@/app/api/models/route');
+    const { fetchProviderModelIds } = await import('@/lib/ai/admin-config');
+
+    const res = await GET(new Request('https://calendai.tduong.online/api/models'));
+    expect(res.status).toBe(200);
+    await expect(fetchProviderModelIds()).resolves.toEqual(new Set(['provider/v1']));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://ai.example.test/api/v1/models',
+      'https://ai.example.test/api/v1/models',
+    ]);
+  });
+
   it('bypasses Next.js cache with no-store and applies timeout on GET /api/models and fetchProviderModelIds', async () => {
     activeCookieToken = await encryptSession(makeSession('admin@example.com', 'u-admin'), TEST_SECRET);
     let catalogCall = 0;

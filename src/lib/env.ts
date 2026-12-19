@@ -36,11 +36,14 @@ export function getSessionEnv(): SessionEnvConfig {
   return parsed.data;
 }
 
+const stripTrailingSlashes = (url: string) => url.replace(/\/+$/, '');
+const AppUrlSchema = z.string().url().default('http://localhost:3000').transform(stripTrailingSlashes);
+
 export const WebOAuthEnvSchema = z.object({
   SESSION_SECRET: SessionKeySchema.default(DEVELOPMENT_SESSION_KEY),
   GOOGLE_CLIENT_ID: z.string().min(1, 'GOOGLE_CLIENT_ID không được để trống'),
   GOOGLE_CLIENT_SECRET: z.string().min(1, 'GOOGLE_CLIENT_SECRET không được để trống'),
-  NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
+  NEXT_PUBLIC_APP_URL: AppUrlSchema,
 });
 
 export type WebOAuthEnvConfig = z.infer<typeof WebOAuthEnvSchema>;
@@ -71,11 +74,11 @@ export const EnvSchema = z.object({
   AI_API_KEY: z.string().min(1, 'AI_API_KEY không được để trống'),
   AI_MODEL: z.string().min(1, 'AI_MODEL không được để trống'),
   AI_FALLBACK_MODEL: z.string().trim().optional().transform((value) => (value ? value : undefined)),
-  AI_BASE_URL: z.string().url('AI_BASE_URL phải là URL hợp lệ').default('https://api.openai.com/v1'),
+  AI_BASE_URL: z.string().url('AI_BASE_URL phải là URL hợp lệ').default('https://api.openai.com/v1').transform(stripTrailingSlashes),
   ADMIN_EMAILS: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  NEXT_PUBLIC_APP_URL: z.string().url().default('http://localhost:3000'),
+  NEXT_PUBLIC_APP_URL: AppUrlSchema,
 });
 
 export type EnvConfig = z.infer<typeof EnvSchema>;
