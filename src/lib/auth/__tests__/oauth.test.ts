@@ -295,10 +295,10 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(redirectUrl.searchParams.get('auth_error')).toBe('google_not_configured');
   });
 
-  it('starts Web Google OAuth normally when AI env vars are missing or invalid', async () => {
+  it('starts Web Google OAuth with a canonical callback URL even without AI configuration', async () => {
     vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
     vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
-    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online/');
     vi.stubEnv('AI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
     vi.stubEnv('AI_MODEL', '');
@@ -524,10 +524,10 @@ describe('Web OAuth routes auth_error handling', () => {
     expect(issuedSession?.emailVerified).toBe(true);
   });
 
-  it('completes GET /api/auth/google/callback and creates a verified session when AI env vars are missing', async () => {
+  it('exchanges the Web OAuth code with a canonical callback URL even without AI configuration', async () => {
     vi.stubEnv('GOOGLE_CLIENT_ID', 'web-client-id');
     vi.stubEnv('GOOGLE_CLIENT_SECRET', 'web-client-secret');
-    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', 'https://calendai.tduong.online///');
     vi.stubEnv('SESSION_SECRET', 'test-key-1234567890-abcdefghijklmnopqrstuvwxyz');
     vi.stubEnv('AI_API_KEY', '');
     vi.stubEnv('AI_MODEL', '');
@@ -539,31 +539,31 @@ describe('Web OAuth routes auth_error handling', () => {
       name === OAUTH_STATE_COOKIE_NAME ? { value: 'valid-state' } : undefined
     );
 
-    vi.stubGlobal(
-      'fetch',
-      vi.fn()
-        .mockResolvedValueOnce(
-          Response.json({
-            access_token: 'access-value',
-            refresh_token: 'refresh-value',
-            expires_in: 3600,
-            token_type: 'Bearer',
-            scope: 'https://www.googleapis.com/auth/calendar.events',
-          })
-        )
-        .mockResolvedValueOnce(
-          Response.json({
-            id: 'admin-google-id',
-            email: 'admin@company.com',
-            name: 'Admin',
-            verified_email: true,
-          })
-        )
-    );
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: 'access-value',
+          refresh_token: 'refresh-value',
+          expires_in: 3600,
+          token_type: 'Bearer',
+          scope: 'https://www.googleapis.com/auth/calendar.events',
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: 'admin-google-id',
+          email: 'admin@company.com',
+          name: 'Admin',
+          verified_email: true,
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
 
     const res = await googleAuthCallback(
       new Request('https://calendai.tduong.online/api/auth/google/callback?code=auth-code&state=valid-state')
     );
+    const form = new URLSearchParams(fetchMock.mock.calls[0][1].body);
+    expect(form.get('redirect_uri')).toBe('https://calendai.tduong.online/api/auth/google/callback');
     expect(res.status).toBe(307);
     const redirectUrl = new URL(res.headers.get('location')!);
     expect(redirectUrl.pathname).toBe('/');
