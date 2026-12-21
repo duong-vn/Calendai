@@ -39,6 +39,17 @@ it('surfaces conflicts without claiming creation and only overrides after explic
   await expect(api.confirm(draft, undefined, true)).resolves.toMatchObject(event);
   expect(JSON.parse(fetcher.mock.calls[1][1].body).allowConflict).toBe(true);
 });
+it('shows a localized confirmation error for an HTML 409 without treating it as a calendar conflict', async () => {
+  const fetcher = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => JSON.parse('<!DOCTYPE html><title>Conflict</title>'),
+  });
+  const result = new MobileApi(fetcher).confirm(draft);
+  await expect(result).rejects.toThrow('Bản thảo đã thay đổi hoặc lịch đã được cập nhật. Vui lòng kiểm tra lại.');
+  await expect(result).rejects.not.toBeInstanceOf(CalendarConflictError);
+});
+
 it('does not represent failed auth/upcoming as an empty calendar', async () => {
   const fetcher = jest.fn().mockResolvedValue(response({ error: 'unauthorized' }, 401));
   await expect(new MobileApi(fetcher).upcoming()).rejects.toThrow('đăng nhập');

@@ -15,8 +15,11 @@ import {
 } from 'lucide-react';
 import type { CalendarEventResult } from '@/lib/calendar/types';
 import type { MeetingConfirmationPayload } from '@/lib/chat/session-storage';
+import { isRecord } from '@/lib/chat/tool-results';
 import { DEFAULT_REMINDER_MINUTES, readReminderSettings, REMINDER_SETTINGS_CHANGED_EVENT } from '@/lib/calendar/reminders';
 import { CalendarConflictChoices, type CalendarConflict } from './CalendarConflictChoices';
+
+const UNKNOWN_CONFIRMATION = 'Chưa xác định được kết quả tạo lịch. Vui lòng giữ nguyên bản thảo và kiểm tra Google Calendar trước khi thử lại.';
 
 export interface MeetingProposalData {
   proposalId: string;
@@ -131,12 +134,14 @@ export function MeetingPreviewCard({
       const response = await fetch('/api/calendar/conflicts', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
       });
-      const data = await response.json();
-      if (!response.ok || !data.success || !Array.isArray(data.conflicts)) throw new Error('Chưa kiểm tra được lịch. Vui lòng thử lại.');
+      const data: unknown = await response.json();
+      if (!response.ok || !isRecord(data) || data.success !== true || !Array.isArray(data.conflicts)) {
+        throw new Error('Phản hồi kiểm tra lịch không hợp lệ.');
+      }
       setConflicts(data.conflicts);
       setConflictRevision(value => value + 1);
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Chưa kiểm tra được lịch.');
+    } catch {
+      setError('Chưa kiểm tra được lịch. Vui lòng thử lại.');
     } finally { confirmationPending.current = false; setLoading(false); }
   };
 
@@ -165,23 +170,34 @@ export function MeetingPreviewCard({
         };
       const discardSnapshot = onSubmitPayload?.(payload);
       setSnapshot(payload);
-      const response = await fetch('/api/calendar/confirm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      let response: Response;
+      let data: unknown;
+      try {
+        response = await fetch('/api/calendar/confirm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        data = await response.json();
+      } catch {
+        setError(UNKNOWN_CONFIRMATION);
+        return;
+      }
+      if (!isRecord(data)) {
+        setError(UNKNOWN_CONFIRMATION);
+        return;
+      }
 
-      const data = await response.json();
-
-      const calendarConflict = response.status === 409 && data?.success === false &&
-        data.code === 'CALENDAR_CONFLICT' && Array.isArray(data.conflicts) && data.conflicts.length > 0;
+      const { conflicts: overlaps } = data;
+      const calendarConflict = response.status === 409 && data.success === false &&
+        data.code === 'CALENDAR_CONFLICT' && Array.isArray(overlaps) && overlaps.length > 0;
       if (calendarConflict) {
-        setConflicts(data.conflicts);
+        setConflicts(overlaps);
         setConflictRevision(value => value + 1);
       }
-      const requestRejected = typeof data?.error === 'string' && (
+      const requestRejected = typeof data.error === 'string' && (
         (response.status === 400 && data.success === false) ||
-        (response.status === 401 && [
+        (response.status === 401 && typeof data.code === 'string' && [
           'AUTH_REQUIRED', 'UNAUTHORIZED', 'google_reauthorization_required', 'google_calendar_permission_required',
         ].includes(data.code)) ||
         (response.status === 403 && data.code === 'google_calendar_permission_required')
@@ -191,12 +207,18 @@ export function MeetingPreviewCard({
         setSnapshot(undefined);
       }
       if (calendarConflict) return;
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || 'Tạo lịch thất bại. Vui lòng thử lại.');
+      if (!response.ok || data.success !== true) {
+        setError(typeof data.error === 'string' && data.error ? data.error : UNKNOWN_CONFIRMATION);
+        return;
+      }
+      const event = data.event as CalendarEventResult | undefined;
+      if (typeof event?.id !== 'string' || !event.id) {
+        setError(UNKNOWN_CONFIRMATION);
+        return;
       }
 
       setIsConfirmed(true);
-      onConfirmSuccess(data.event, data.isMock);
+      onConfirmSuccess(event, typeof data.isMock === 'boolean' ? data.isMock : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Đã có lỗi xảy ra khi tạo lịch.');
     } finally {

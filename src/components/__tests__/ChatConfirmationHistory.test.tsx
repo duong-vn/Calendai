@@ -104,7 +104,7 @@ describe('Confirmation payload recovery', () => {
     const overrideButton = await screen.findByRole('button', { name: 'Vẫn tạo lịch mới, giữ lịch cũ' });
     fireEvent.click(screen.getByRole('button', { name: /Google Meet/ }));
     fireEvent.click(overrideButton);
-    await screen.findByText('Mất kết nối');
+    await screen.findByText(/giữ nguyên bản thảo.*kiểm tra Google Calendar/);
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).allowConflict).toBe(false);
     expect(storedOverride).toMatchObject({ allowConflict: true, createMeet: true });
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(storedOverride);
@@ -129,7 +129,7 @@ describe('Confirmation payload recovery', () => {
 
     const retry = render(chat);
     fireEvent.click(await screen.findByRole('button', { name: /Xác nhận tạo lịch/ }));
-    await screen.findByText('Mất kết nối');
+    await screen.findByText(/giữ nguyên bản thảo.*kiểm tra Google Calendar/);
     await act(async () => resolve(calendarConflict()));
     expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
     expect(loadAllSessions('user_A')[0].confirmationPayloads?.[proposal.proposalId]).toEqual(JSON.parse(fetchMock.mock.calls[1][1].body));
@@ -147,14 +147,14 @@ describe('Confirmation payload recovery', () => {
     let view = render(<ChatInterface isAuthenticated historyScope="user_A" activeSessionId={original.id} />);
     fireEvent.click(await screen.findByRole('button', { name: /Google Meet/ }));
     fireEvent.click(screen.getByRole('button', { name: /Xác nhận tạo lịch/ }));
-    await screen.findByText('Mất kết nối');
+    await screen.findByText(/giữ nguyên bản thảo.*kiểm tra Google Calendar/);
     view.unmount();
 
     localStorage.setItem('calendai_reminder_minutes', '[15]');
     view = render(<ChatInterface isAuthenticated={scope !== 'guest'} historyScope={scope} activeSessionId={other.id} />);
     expect(await screen.findByRole('button', { name: /Google Meet \(Đang tắt\)/ })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: /Xác nhận tạo lịch/ }));
-    await screen.findByText('Mất kết nối');
+    await screen.findByText(/giữ nguyên bản thảo.*kiểm tra Google Calendar/);
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ createMeet: false, reminderMinutes: [15] });
     view.unmount();
     render(<ChatInterface isAuthenticated historyScope="user_A" activeSessionId={original.id} />);
@@ -189,7 +189,7 @@ describe('Confirmation payload recovery', () => {
     const view = render(<ChatInterface isAuthenticated historyScope="user_A" activeSessionId={original.id} />);
     fireEvent.click(await screen.findByRole('button', { name: /Google Meet/ }));
     fireEvent.click(screen.getByRole('button', { name: /Xác nhận tạo lịch/ }));
-    await screen.findByText('Chưa xác định kết quả');
+    await screen.findByText(status ? 'Chưa xác định kết quả' : /giữ nguyên bản thảo.*kiểm tra Google Calendar/);
     const firstBody = fetchMock.mock.calls[0][1].body;
     expect(storedBeforeRequest).toContain('"reminderMinutes":[30,5]');
     expect(screen.getByRole('button', { name: /Google Meet/ })).toBeDisabled();

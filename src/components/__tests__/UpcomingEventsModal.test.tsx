@@ -79,6 +79,24 @@ describe('UpcomingEventCard external link validation', () => {
   });
 });
 
+describe('UpcomingEventsModal request errors', () => {
+  it.each([
+    ['HTML 504', () => Promise.resolve(new Response('<!DOCTYPE html>Gateway Timeout', { status: 504 }))],
+    ['invalid event list', () => Promise.resolve(Response.json({ success: true, events: {} }))],
+    ['network rejection', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('offers a retry in Vietnamese after %s', async (_case, fail) => {
+    const fetchMock = vi.fn().mockImplementationOnce(fail)
+      .mockResolvedValueOnce(Response.json({ success: true, events: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<UpcomingEventsModal isOpen onClose={() => {}} />);
+
+    expect(await screen.findByText(/Không thể tải lịch trình\. Vui lòng thử lại\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to fetch|Unexpected token/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Làm mới lịch trình' }));
+    expect(await screen.findByText('Chưa có sự kiện nào sắp tới')).toBeInTheDocument();
+  });
+});
+
 describe('UpcomingEventsModal event dates', () => {
   it.each([
     ['2026-11-12', '2026-11-13', true, 'Cả ngày · Thứ 5, 12/11'],

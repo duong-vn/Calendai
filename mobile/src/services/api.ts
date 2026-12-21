@@ -106,7 +106,8 @@ export class MobileApi {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...parseProposal(proposal), allowConflict }), signal,
     });
     if (response.status === 409) {
-      const body: unknown = await response.json();
+      let body: unknown;
+      try { body = await response.json(); } catch { body = null; }
       if (isRecord(body) && body.code === 'CALENDAR_CONFLICT') {
         const conflicts = parseConflicts(body);
         if (conflicts.length > 0) throw new CalendarConflictError(conflicts);

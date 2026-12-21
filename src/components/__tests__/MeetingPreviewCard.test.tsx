@@ -107,6 +107,48 @@ describe('MeetingPreviewCard Component', () => {
     expect(JSON.parse(mockFetch.mock.calls[1][1].body).allowConflict).toBe(true);
   });
 
+  it.each([
+    ['HTML 502', () => Promise.resolve(new Response('<!DOCTYPE html>Bad Gateway', { status: 502 }))],
+    ['empty 504', () => Promise.resolve(new Response(null, { status: 504 }))],
+    ['network rejection', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('explains an unknown confirmation result and retries the same draft after %s', async (_case, fail) => {
+    const mockFetch = vi.fn().mockImplementationOnce(fail)
+      .mockResolvedValueOnce(Response.json({ success: true, event: { id: 'created' } }));
+    vi.stubGlobal('fetch', mockFetch);
+    const onConfirmSuccess = vi.fn();
+    const discard = vi.fn(() => true);
+    render(<MeetingPreviewCard proposal={mockProposal} onConfirmSuccess={onConfirmSuccess}
+      onSubmitPayload={() => discard} onEditRequest={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    expect(await screen.findByText(/giữ nguyên bản thảo.*kiểm tra Google Calendar.*thử lại/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Chỉnh sửa' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Google Meet/ })).toBeDisabled();
+    expect(discard).not.toHaveBeenCalled();
+    expect(onConfirmSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    await screen.findByText('Đã đóng dấu tạo lịch');
+    expect(mockFetch.mock.calls[1][1].body).toBe(mockFetch.mock.calls[0][1].body);
+  });
+
+  it.each([
+    ['HTML 502', () => Promise.resolve(new Response('<!DOCTYPE html>Bad Gateway', { status: 502 }))],
+    ['network rejection', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('localizes conflict lookup failure after %s', async (_case, fail) => {
+    const conflict = { id: 'old', summary: 'Lịch đã có', start: mockProposal.startDateTime, end: mockProposal.endDateTime, etag: 'v1', timeZone: 'Asia/Ho_Chi_Minh', isAllDay: false };
+    const mockFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: false, code: 'CALENDAR_CONFLICT', conflicts: [conflict] }, { status: 409 }))
+      .mockImplementationOnce(fail);
+    vi.stubGlobal('fetch', mockFetch);
+    render(<MeetingPreviewCard proposal={mockProposal} onConfirmSuccess={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Kiểm tra lại xung đột' }));
+    expect(await screen.findByText('Chưa kiểm tra được lịch. Vui lòng thử lại.')).toBeInTheDocument();
+    expect(mockFetch.mock.lastCall?.[0]).toBe('/api/calendar/conflicts');
+  });
+
   it('uses two default reminders when no preference exists', async () => {
     localStorage.removeItem('calendai_reminder_minutes');
     const mockFetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, event: { id: 'created' } }) });
