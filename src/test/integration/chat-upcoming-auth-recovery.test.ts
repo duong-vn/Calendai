@@ -210,13 +210,44 @@ describe('POST /api/chat listUpcomingEvents 401 recovery & guidance (#74)', () =
     expect(cookieMocks.set).toHaveBeenCalledOnce();
   });
 
-  it('returns google_reauthorization_required instead of "Chưa kết nối tài khoản Google" when pre-stream Web token refresh fails', async () => {
+  it.each([
+    ...[400, 401].map((status) => ({
+      failure: `revoked grant (${status})`,
+      oauthResponse: () => Response.json({ error: 'invalid_grant', error_description: 'provider-diagnostic' }, { status }),
+      code: 'google_reauthorization_required',
+      guidance: /kết nối lại/i,
+    })),
+    { failure: 'no refresh grant', oauthResponse: null, code: 'google_reauthorization_required', guidance: /kết nối lại/i },
+    {
+      failure: 'missing Calendar scope',
+      oauthResponse: () => Response.json({
+        access_token: 'provider-diagnostic',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        scope: 'openid email profile',
+      }),
+      code: 'google_calendar_permission_required',
+      guidance: /cấp quyền.*Google Calendar/i,
+    },
+    {
+      failure: 'OAuth 503',
+      oauthResponse: () => Response.json({ error: 'temporarily_unavailable', error_description: 'provider-diagnostic' }, { status: 503 }),
+      code: 'google_unavailable',
+      guidance: /thử lại/i,
+    },
+    {
+      failure: 'OAuth timeout',
+      oauthResponse: () => { throw new DOMException('provider-diagnostic', 'TimeoutError'); },
+      code: 'google_unavailable',
+      guidance: /thử lại/i,
+    },
+  ])('keeps Web chat available and returns $code for pre-stream $failure', async ({ oauthResponse, code, guidance }) => {
     const expiredWebSession: SessionData = {
       user: { id: 'web-u2', email: 'web2@example.com', name: 'Người dùng Web 2' },
       tokens: {
         accessToken: 'expired-access',
-        refreshToken: 'revoked-refresh-token',
-        expiresAt: Date.now() - 60_000, // Expired -> pre-stream getValidAccessToken runs and fails
+        refreshToken: oauthResponse ? 'web-refresh-grant' : undefined,
+        expiresAt: Date.now() - 60_000,
         tokenType: 'Bearer',
         scope: CALENDAR_SCOPE,
       },
@@ -225,13 +256,8 @@ describe('POST /api/chat listUpcomingEvents 401 recovery & guidance (#74)', () =
     cookieMocks.get.mockReturnValue({ value: await encryptSession(expiredWebSession, SESSION_KEY) });
 
     const fetchMock = vi.fn(async (url: string) => {
-      if (url === 'https://oauth2.googleapis.com/token') {
-        return Response.json(
-          { error: 'invalid_grant', error_description: 'revoked-grant-secret' },
-          { status: 400 }
-        );
-      }
-      throw new Error(`Unexpected Calendar call: ${url}`);
+      if (url === 'https://oauth2.googleapis.com/token' && oauthResponse) return oauthResponse();
+      throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
     modelMock.getChatModel.mockReturnValue(createLookupStreamModel());
@@ -252,14 +278,14 @@ describe('POST /api/chat listUpcomingEvents 401 recovery & guidance (#74)', () =
 
     expect(response.status).toBe(200);
     const streamBody = await response.text();
-    const toolResults = parseToolResultsFromStream(streamBody);
-    expect(toolResults).toHaveLength(1);
-    expect(toolResults[0].result).toMatchObject({
-      success: false,
-      code: 'google_reauthorization_required',
-    });
-    expect(JSON.stringify(toolResults[0].result)).not.toContain('Chưa kết nối tài khoản Google');
-    expect(JSON.stringify(toolResults[0].result)).not.toContain('revoked-grant-secret');
+    expect(streamBody).toContain('Đã hoàn tất kiểm tra lịch hôm nay.');
+    expect(parseToolResultsFromStream(streamBody)).toEqual([
+      { toolCallId: 'call-upcoming-1', result: { success: false, code, error: expect.stringMatching(guidance) } },
+    ]);
+    expect(streamBody).not.toContain('provider-diagnostic');
+    if (code === 'google_unavailable') expect(streamBody).not.toMatch(/đăng nhập lại|đăng xuất|kết nối lại/i);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(oauthResponse ? ['https://oauth2.googleapis.com/token'] : []);
+    expect(cookieMocks.set).not.toHaveBeenCalled();
   });
 
   it('returns SESSION_REFRESH_REQUIRED without server refresh or mock fallback when Mobile Bearer encounters 401 in listUpcomingEvents', async () => {

@@ -569,6 +569,7 @@ export async function POST(req: Request) {
     const session = await getServerSession(req);
     let activeSession = session;
     let validAccessToken: string | null = null;
+    let initialAccessError: unknown;
     if (session) {
       try {
         const { accessToken, updatedSession } = await getValidAccessToken(session, req);
@@ -577,12 +578,13 @@ export async function POST(req: Request) {
           activeSession = updatedSession;
         }
       } catch (error) {
-        // Web chat remains available when Google Calendar needs reconnecting.
         if (isBearerSessionRequest(session, req)) {
           const authResponse = authErrorResponse(error);
           if (authResponse) return authResponse;
           return Response.json({ error: 'Vui lòng kết nối lại tài khoản Google.', code: 'AUTH_REQUIRED' }, { status: 401 });
         }
+        // Keep Web chat available and report the error only if Calendar is queried.
+        initialAccessError = error;
       }
     }
 
@@ -601,7 +603,7 @@ export async function POST(req: Request) {
     }
 
     const systemPrompt = buildSystemPrompt(activeSession?.user?.email);
-    const tools = createCalendarTools(activeSession, validAccessToken, { request: req });
+    const tools = createCalendarTools(activeSession, validAccessToken, { request: req, initialAccessError });
     const { primaryModel, fallbackModel } = getAdminModelConfig();
 
     try {

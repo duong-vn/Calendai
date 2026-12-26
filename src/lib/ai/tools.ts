@@ -166,7 +166,7 @@ function isReauthorizationFailure(error: unknown): boolean {
 export function createCalendarTools(
   session?: SessionData | null,
   accessToken?: string | null,
-  options?: { request?: Request }
+  options?: { request?: Request; initialAccessError?: unknown }
 ) {
   let activeSession = session ?? null;
   let currentAccessToken = accessToken ?? null;
@@ -270,11 +270,11 @@ export function createCalendarTools(
             }
 
             if (!currentAccessToken) {
-              return {
-                success: false,
-                code: 'google_reauthorization_required',
-                error: WEB_REAUTHORIZATION_ERROR_MESSAGE,
-              };
+              const error = options?.initialAccessError;
+              if (error instanceof GoogleOAuthError && error.code === 'google_unavailable') {
+                return { success: false, code: error.code, error: error.message };
+              }
+              throw error ?? new CalendarUnauthorizedError();
             }
 
             const tokenBeforeCall = currentAccessToken;
