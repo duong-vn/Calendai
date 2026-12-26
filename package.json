@@ -12,7 +12,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^1.1.9",
+    "@ai-sdk/openai": "^4.0.130",
     "ai": "^4.1.41",
     "clsx": "^2.1.1",
     "dayjs": "^1.11.13",
