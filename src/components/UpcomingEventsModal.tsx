@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UpcomingEventItem } from '@/lib/calendar/types';
+import { isRecord } from '@/lib/chat/tool-results';
 import { UpcomingEventCard } from './UpcomingEventCard';
 import { WeeklyCalendar } from './WeeklyCalendar';
 
@@ -31,16 +32,18 @@ export function UpcomingEventsModal({ isOpen, onClose }: UpcomingEventsModalProp
     upcomingRequest.current = abort;
     setLoading(true);
     setError(null);
+    const message = 'Không thể tải lịch trình. Vui lòng thử lại.';
     try {
       const res = await fetch('/api/calendar/upcoming', { signal: abort.signal });
-      const data = await res.json();
+      const data: unknown = await res.json();
       if (abort.signal.aborted) return;
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Không thể tải lịch trình.');
+      if (res.ok && isRecord(data) && data.success === true && Array.isArray(data.events)) {
+        setEvents(data.events);
+      } else {
+        setError(isRecord(data) && typeof data.error === 'string' && data.error ? data.error : message);
       }
-      setEvents(data.events || []);
-    } catch (err) {
-      if (!abort.signal.aborted) setError(err instanceof Error ? err.message : 'Lỗi lấy danh sách sự kiện');
+    } catch {
+      if (!abort.signal.aborted) setError(message);
     } finally {
       if (!abort.signal.aborted) setLoading(false);
     }
