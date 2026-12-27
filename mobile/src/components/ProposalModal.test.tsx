@@ -304,7 +304,7 @@ it.each([
 
     act(() => tree!.root.findAllByType(Action).find(action => action.props.label === 'Vẫn tạo lịch mới, giữ lịch cũ')!.props.onPress());
     await flush();
-    expect(discard).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledTimes(1);
     expect(tree!.root.findAllByType(Switch)[0].props.disabled).toBe(true);
 
     act(() => tree!.root.findAllByType(Action).find(action => action.props.label === 'Vẫn tạo lịch mới, giữ lịch cũ')!.props.onPress());
@@ -313,6 +313,34 @@ it.each([
     expect(onCreated).toHaveBeenCalledWith(draft.proposalId, event);
   } finally {
     if (tree) act(() => tree!.unmount());
+  }
+});
+
+it('does not bypass conflicts on normal confirm after a definite override rejection', async () => {
+  const conflict = { id: 'old', summary: 'Lịch cũ', start: draft.startDateTime, end: draft.endDateTime, etag: 'v1', timeZone: draft.timeZone, isAllDay: false };
+  const confirm = jest.mocked(mobileApi.confirm).mockReset()
+    .mockRejectedValueOnce(new Error('Mất mạng'))
+    .mockRejectedValueOnce(new CalendarConflictError([conflict]))
+    .mockRejectedValueOnce(new ApiError('Chưa đủ quyền', 403, 'google_calendar_permission_required'))
+    .mockResolvedValueOnce(event);
+  jest.mocked(mobileApi.conflicts).mockReset().mockResolvedValueOnce([]);
+  const rollback = jest.fn().mockResolvedValue(true);
+  const props = { proposal: draft, disabled: false, onSubmit: jest.fn().mockResolvedValue(rollback), onCreated: jest.fn(), onEdit: jest.fn() };
+  let tree!: ReactTestRenderer;
+  const press = async (label: string) => {
+    act(() => tree.root.findAllByType(Action).find(action => action.props.label === label)!.props.onPress());
+    await flush();
+  };
+  act(() => { tree = create(<ProposalCard {...props} />); });
+  try {
+    await press('Xác nhận tạo lịch');
+    await press('Thử xác nhận lại');
+    await press('Vẫn tạo lịch mới, giữ lịch cũ');
+    await press('Kiểm tra lại xung đột');
+    await press('Thử xác nhận lại');
+    expect(confirm).toHaveBeenNthCalledWith(4, { ...draft, reminderMinutes: [60, 10] }, expect.anything(), false);
+  } finally {
+    act(() => tree.unmount());
   }
 });
 

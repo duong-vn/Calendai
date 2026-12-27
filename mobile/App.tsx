@@ -363,7 +363,8 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
     }, 'Chưa gửi được tin nhắn. Bạn có thể thử lại.');
   };
   const onSubmit = useCallback((proposal: SubmittedMeetingDraft) => enqueueMutation(async () => {
-    const firstAttempt = !submittedRef.current[proposal.proposalId];
+    const previousDraft = submittedRef.current[proposal.proposalId];
+    const canRollback = !previousDraft || (proposal.allowConflict && !previousDraft.allowConflict);
     const attemptId = ++submitAttemptSeq.current;
     const nextSubmitted = { ...submittedRef.current, [proposal.proposalId]: proposal };
     const nextAttempts = { ...submitAttemptsRef.current, [proposal.proposalId]: attemptId };
@@ -376,11 +377,12 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
     submitAttemptsRef.current = nextAttempts;
     if (mounted.current) setSubmitted(nextSubmitted);
     return () => enqueueMutation(async () => {
-      if (!firstAttempt || submitAttemptsRef.current[proposal.proposalId] !== attemptId || !submittedRef.current[proposal.proposalId]) {
+      if (!canRollback || submitAttemptsRef.current[proposal.proposalId] !== attemptId || !submittedRef.current[proposal.proposalId]) {
         return false;
       }
       const restored = { ...submittedRef.current };
-      delete restored[proposal.proposalId];
+      if (previousDraft) restored[proposal.proposalId] = previousDraft;
+      else delete restored[proposal.proposalId];
       const nextAttemptMap = { ...submitAttemptsRef.current };
       delete nextAttemptMap[proposal.proposalId];
       try {

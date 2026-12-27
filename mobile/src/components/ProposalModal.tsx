@@ -59,12 +59,13 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
     controller.current = abort;
     const previous = submitted || sentDraft.current;
     const targetDraft: SubmittedMeetingDraft = allowConflict ? { ...draft, allowConflict: true } : draft;
+    const canRollback = !previous || (targetDraft.allowConflict && !previous.allowConflict);
     let discard: (() => Promise<boolean>) | undefined;
     try {
       const result = await onSubmit(targetDraft);
       discard = typeof result === 'function' ? result : undefined;
       if (!mounted.current || abort.signal.aborted) {
-        if (!previous) {
+        if (canRollback) {
           await discard?.().catch(() => undefined);
         }
         return;
@@ -84,10 +85,10 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
         )
       );
       let discardError: unknown;
-      if (!previous && preWriteRejection) {
+      if (canRollback && preWriteRejection) {
         try {
           if ((await discard?.()) ?? true) {
-            sentDraft.current = undefined;
+            sentDraft.current = previous;
           }
         } catch (cleanupFailure) {
           discardError = cleanupFailure;
