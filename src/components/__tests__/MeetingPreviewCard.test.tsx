@@ -108,6 +108,67 @@ describe('MeetingPreviewCard Component', () => {
   });
 
   it.each([
+    ['HTTP 500', () => Promise.resolve(Response.json({ success: false, error: 'Lỗi máy chủ' }, { status: 500 })), 'Lỗi máy chủ'],
+    ['network failure', () => Promise.reject(new TypeError('Failed to fetch')), 'giữ nguyên bản thảo'],
+  ])('retries an uncertain conflict override after %s without offering edits to old events', async (_label, fail, error) => {
+    const conflict = { id: 'old', summary: 'Lịch đã có', start: mockProposal.startDateTime, end: mockProposal.endDateTime, etag: 'v1', timeZone: mockProposal.timeZone, isAllDay: false };
+    const mockFetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: false, code: 'CALENDAR_CONFLICT', conflicts: [conflict] }, { status: 409 }))
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce(Response.json({ success: true, event: { id: 'created' } }));
+    vi.stubGlobal('fetch', mockFetch);
+    const onConfirmSuccess = vi.fn();
+    render(<MeetingPreviewCard proposal={mockProposal} onConfirmSuccess={onConfirmSuccess} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Vẫn tạo lịch mới, giữ lịch cũ' }));
+    expect(await screen.findByText(new RegExp(error, 'i'))).toBeInTheDocument();
+    expect(screen.queryByText(/Lịch mới chưa được tạo/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hủy lịch cũ' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Đổi giờ lịch cũ' })).not.toBeInTheDocument();
+    expect(onConfirmSuccess).not.toHaveBeenCalled();
+
+    const retry = screen.getByRole('button', { name: 'Xác nhận tạo lịch' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await screen.findByText('Đã đóng dấu tạo lịch');
+    const overrideBody = mockFetch.mock.calls[1][1].body;
+    expect(JSON.parse(overrideBody)).toMatchObject({ proposalId: mockProposal.proposalId, allowConflict: true });
+    expect(mockFetch.mock.calls[2][1].body).toBe(overrideBody);
+  });
+
+  it.each([
+    { status: 400, code: undefined },
+    { status: 401, code: 'AUTH_REQUIRED' },
+    { status: 403, code: 'google_calendar_permission_required' },
+  ])('checks conflicts on normal confirm after a definite override rejection ($status)', async ({ status, code }) => {
+    const conflict = { id: 'old', summary: 'Lịch đã có', start: mockProposal.startDateTime, end: mockProposal.endDateTime, etag: 'v1', timeZone: mockProposal.timeZone, isAllDay: false };
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError('Mất kết nối'))
+      .mockResolvedValueOnce(Response.json({ success: false, code: 'CALENDAR_CONFLICT', conflicts: [conflict] }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ success: false, code, error: 'Yêu cầu bị từ chối.' }, { status }))
+      .mockResolvedValueOnce(Response.json({ success: true, conflicts: [] }))
+      .mockResolvedValueOnce(Response.json({ success: true, event: { id: 'created' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    render(<MeetingPreviewCard proposal={mockProposal} onConfirmSuccess={vi.fn()} onEditRequest={vi.fn()} />);
+    const confirm = () => screen.getByRole('button', { name: 'Xác nhận tạo lịch' });
+    fireEvent.click(confirm());
+    await screen.findByText(/giữ nguyên bản thảo/);
+    fireEvent.click(confirm());
+    fireEvent.click(await screen.findByRole('button', { name: 'Vẫn tạo lịch mới, giữ lịch cũ' }));
+    await screen.findByText('Yêu cầu bị từ chối.');
+    expect(screen.getByRole('button', { name: /Google Meet/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Chỉnh sửa' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Kiểm tra lại xung đột' }));
+    await waitFor(() => expect(confirm()).toBeEnabled());
+    fireEvent.click(confirm());
+    await screen.findByText('Đã đóng dấu tạo lịch');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({ allowConflict: true });
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toMatchObject({ allowConflict: false });
+    expect(fetchMock.mock.calls[4][1].body).toBe(fetchMock.mock.calls[0][1].body);
+  });
+
+  it.each([
     ['HTML 502', () => Promise.resolve(new Response('<!DOCTYPE html>Bad Gateway', { status: 502 }))],
     ['empty 504', () => Promise.resolve(new Response(null, { status: 504 }))],
     ['network rejection', () => Promise.reject(new TypeError('Failed to fetch'))],

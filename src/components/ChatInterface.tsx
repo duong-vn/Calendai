@@ -1098,17 +1098,11 @@ export function ChatInterface({
     setConfirmationPayloads((prev) => ({ ...prev, [payload.proposalId]: payload }));
     return () => {
       try {
-        if (!discardSnapshot()) return false;
+        // Storage notifies the chat to reload the restored payload (or its removal).
+        return discardSnapshot();
       } catch {
-        throw new Error('Không thể xóa bản xác nhận đã bị từ chối. Vui lòng kiểm tra bộ nhớ trình duyệt rồi thử lại.');
+        throw new Error('Không thể hoàn tác bản xác nhận đã bị từ chối. Vui lòng kiểm tra bộ nhớ trình duyệt rồi thử lại.');
       }
-      setConfirmationPayloads((prev) => {
-        if (prev[payload.proposalId] !== payload) return prev;
-        const next = { ...prev };
-        delete next[payload.proposalId];
-        return next;
-      });
-      return true;
     };
   }, [currentSessionId, historyScope]);
 

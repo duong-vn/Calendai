@@ -46,6 +46,15 @@ it.each([{ reminderMinutes: undefined }, { reminderMinutes: [90, 5] }, { reminde
   if (reminderMinutes === undefined) expect(restored.submitted.pending).not.toHaveProperty('reminderMinutes');
 });
 
+it.each([[true, true], ['true', undefined]])('restores only an explicit boolean conflict override from history (%j)', async (allowConflict, expected) => {
+  const draft = { proposalId: 'pending', summary: 'Họp', startDateTime: '2027-01-02T09:00:00+07:00', endDateTime: '2027-01-02T10:00:00+07:00', timeZone: 'Asia/Ho_Chi_Minh', attendees: [], createMeet: true };
+  const session = { ...conversation(), submitted: { pending: draft } };
+  await saveConversation('overrides', session);
+  await AsyncStorage.setItem(sessionKey('overrides', session.id), JSON.stringify({ ...session, submitted: { pending: { ...draft, allowConflict } } }));
+  const restored = await loadConversation('overrides', session.id);
+  expect(restored.submitted.pending).toEqual({ ...draft, ...(expected ? { allowConflict: true } : {}) });
+});
+
 it('keeps the index sorted by latest update rather than write order', async () => {
   const recent = { ...conversation('recent'), updatedAt: 3000 };
   const older = { ...conversation('older'), updatedAt: 1000 };

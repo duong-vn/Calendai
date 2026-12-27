@@ -1028,6 +1028,60 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     }
   });
 
+  it('restores the earlier submitted draft in history when a conflict override is rejected', async () => {
+    const proposal = {
+      proposalId: 'proposal-rollback', summary: 'Họp xác nhận', startDateTime: '2026-12-10T09:00:00+07:00',
+      endDateTime: '2026-12-10T10:00:00+07:00', timeZone: 'Asia/Ho_Chi_Minh', attendees: [], createMeet: true,
+    };
+    const conflict = { id: 'old', summary: 'Lịch cũ', start: proposal.startDateTime, end: proposal.endDateTime, etag: 'v1', timeZone: proposal.timeZone, isAllDay: false };
+    const session = newConversation();
+    session.messages = [{ id: 'proposal-message', role: 'assistant', content: '', toolInvocations: [{
+      toolCallId: 'call-rollback', toolName: 'proposeMeeting', args: proposal, result: proposal, state: 'result',
+    }] }];
+    const user = { id: 'rollback-user', email: 'rollback@example.com', name: 'Người dùng' };
+    await saveConversation(user.id, session);
+    const readDraft = () => loadConversation(user.id, session.id).then(saved => saved.submitted[proposal.proposalId]);
+    let storedOverride: unknown;
+    const confirm = jest.fn()
+      .mockRejectedValueOnce(new Error('Mất kết nối'))
+      .mockResolvedValueOnce(jsonResponse({ success: false, code: 'CALENDAR_CONFLICT', conflicts: [conflict] }, 409))
+      .mockImplementationOnce(async () => {
+        storedOverride = await readDraft();
+        return jsonResponse({ success: false, code: 'google_calendar_permission_required', error: 'Chưa đủ quyền.' }, 403);
+      });
+    jest.mocked(expoFetch).mockImplementation(async (url, init) => {
+      if (url === `${API_ORIGIN}/api/auth/mobile/exchange`) {
+        return jsonResponse({ session: 'jwe-test-mobile-rollback-session', user, expiresAt: Date.now() + 86_400_000, accessTokenExpiresAt: Date.now() + 3_600_000 });
+      }
+      if (url === `${API_ORIGIN}/api/auth/google/status`) return jsonResponse({ authenticated: true, isConfigured: true, user });
+      if (url === `${API_ORIGIN}/api/calendar/confirm`) return confirm(init);
+      throw new Error(`Unexpected request to ${url}`);
+    });
+    await authClient.exchange('code-rollback');
+
+    let tree!: ReactTestRenderer;
+    const press = async (label: string) => {
+      await act(async () => tree.root.findAllByType(Action).find(node => node.props.label === label)!.props.onPress());
+      await flush();
+    };
+    await act(async () => { tree = create(<App />); });
+    try {
+      await waitFor(() => expect(tree.root.findAllByType(ProposalCard)).toHaveLength(1));
+      await press('Xác nhận tạo lịch');
+      const original = await readDraft();
+      expect(original).toMatchObject({ ...proposal, reminderMinutes: [60, 10] });
+      expect(original).not.toHaveProperty('allowConflict');
+      await press('Thử xác nhận lại');
+      await press('Vẫn tạo lịch mới, giữ lịch cũ');
+      expect(confirm).toHaveBeenCalledTimes(3);
+      expect(storedOverride).toMatchObject({ allowConflict: true });
+      expect(await readDraft()).toEqual(original);
+    } finally {
+      act(() => tree.unmount());
+      await flush(4);
+    }
+  });
+
   it('shows App-level alert when confirming meeting, resolving conflict, or loading upcoming calendar hits 401, while keeping voluntary logout silent', async () => {
     const now = Date.now();
     const makeSession = (token = 'jwe-confirm-401-token') => ({

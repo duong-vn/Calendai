@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Switch, View } from 'react-native';
 import { Calendar, Check, Edit3 } from 'lucide-react-native';
-import type { CalendarEvent, MeetingProposal } from '../types';
+import type { CalendarEvent, MeetingProposal, SubmittedMeetingDraft } from '../types';
 import { Action, Copy, Panel, useTheme } from '../theme';
 import { CalendarConflictError, mobileApi, type CalendarConflict } from '../services/api';
 import { ApiError } from '../services/transport';
@@ -14,12 +14,12 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
   proposal: MeetingProposal;
   compact?: boolean;
   reminderMinutes?: number[];
-  submitted?: MeetingProposal;
+  submitted?: SubmittedMeetingDraft;
   event?: CalendarEvent;
   disabled: boolean;
   meetChoice?: boolean;
   onMeetChange?: (id: string, value: boolean) => void;
-  onSubmit: (proposal: MeetingProposal) => Promise<(() => Promise<boolean>) | void>;
+  onSubmit: (proposal: SubmittedMeetingDraft) => Promise<(() => Promise<boolean>) | void>;
   onCreated: (proposalId: string, event: CalendarEvent) => Promise<void>;
   onEdit: () => void;
 }) {
@@ -31,7 +31,7 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
   const controller = useRef<AbortController | null>(null);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; controller.current?.abort(); }, []);
-  const sentDraft = useRef<MeetingProposal | undefined>(submitted);
+  const sentDraft = useRef<SubmittedMeetingDraft | undefined>(submitted);
   const draft = submitted || sentDraft.current || { ...proposal, createMeet: meetChoice ?? createMeet, reminderMinutes: proposal.reminderMinutes ?? [...reminderMinutes] };
   const locked = Boolean(submitted || sentDraft.current);
   const [conflicts, setConflicts] = useState<CalendarConflict[]>([]);
@@ -58,20 +58,22 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
     const abort = new AbortController();
     controller.current = abort;
     const previous = submitted || sentDraft.current;
-    const targetDraft = draft;
+    const targetDraft: SubmittedMeetingDraft = allowConflict ? { ...draft, allowConflict: true } : draft;
+    const canRollback = !previous || (targetDraft.allowConflict && !previous.allowConflict);
     let discard: (() => Promise<boolean>) | undefined;
     try {
       const result = await onSubmit(targetDraft);
       discard = typeof result === 'function' ? result : undefined;
       if (!mounted.current || abort.signal.aborted) {
-        if (!previous) {
+        if (canRollback) {
           await discard?.().catch(() => undefined);
         }
         return;
       }
       // Freeze only after persistence succeeds so storage failures never lock the draft.
       sentDraft.current = targetDraft;
-      const created = await mobileApi.confirm(targetDraft, abort.signal, allowConflict);
+      if (targetDraft.allowConflict && conflicts.length > 0) setConflicts([]);
+      const created = await mobileApi.confirm(targetDraft, abort.signal, targetDraft.allowConflict === true);
       if (mounted.current) await onCreated(targetDraft.proposalId, created);
     } catch (failure) {
       const conflict = failure instanceof CalendarConflictError && failure.conflicts.length > 0;
@@ -83,10 +85,10 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
         )
       );
       let discardError: unknown;
-      if (!previous && preWriteRejection) {
+      if (canRollback && preWriteRejection) {
         try {
           if ((await discard?.()) ?? true) {
-            sentDraft.current = undefined;
+            sentDraft.current = previous;
           }
         } catch (cleanupFailure) {
           discardError = cleanupFailure;
@@ -100,6 +102,7 @@ export function ProposalCard({ proposal, submitted, event, disabled, meetChoice,
             setError(discardError instanceof Error ? discardError.message : 'Chưa mở khóa được bản thảo trên thiết bị.');
           }
         } else {
+          if (preWriteRejection && targetDraft.allowConflict && conflicts.length > 0) setConflicts(conflicts);
           const shown = discardError ?? failure;
           setError(shown instanceof Error ? shown.message : 'Chưa tạo được lịch. Vui lòng thử lại cùng bản thảo.');
         }

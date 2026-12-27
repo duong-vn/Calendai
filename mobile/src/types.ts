@@ -39,6 +39,10 @@ export interface MeetingProposal {
   reminderMinutes?: number[];
 }
 
+export interface SubmittedMeetingDraft extends MeetingProposal {
+  allowConflict?: true;
+}
+
 export interface AuthStatus {
   authenticated: boolean;
   user: { email?: string; name?: string; picture?: string } | null;
@@ -51,7 +55,7 @@ export interface ChatSession {
   updatedAt: number;
   messages: Message[];
   confirmed: Record<string, CalendarEvent>;
-  submitted: Record<string, MeetingProposal>;
+  submitted: Record<string, SubmittedMeetingDraft>;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
