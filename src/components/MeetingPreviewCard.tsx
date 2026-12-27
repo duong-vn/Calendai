@@ -170,6 +170,7 @@ export function MeetingPreviewCard({
         };
       const discardSnapshot = onSubmitPayload?.(payload);
       setSnapshot(payload);
+      if (payload.allowConflict && conflicts.length > 0) setConflicts([]);
       let response: Response;
       let data: unknown;
       try {
@@ -202,6 +203,8 @@ export function MeetingPreviewCard({
         ].includes(data.code)) ||
         (response.status === 403 && data.code === 'google_calendar_permission_required')
       );
+      // Restore the old conflict choices only when this attempt was explicitly rejected.
+      if (requestRejected && payload.allowConflict && conflicts.length > 0) setConflicts(conflicts);
       // A rejection settles this request only. Any earlier attempt may still have written.
       if (!previous && (calendarConflict || requestRejected) && (discardSnapshot?.() ?? true)) {
         setSnapshot(undefined);

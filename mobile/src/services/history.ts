@@ -61,7 +61,10 @@ function parseConversation(value: unknown): ChatSession {
       (value.confirmed !== undefined && !isRecord(value.confirmed)) ||
       (value.submitted !== undefined && !isRecord(value.submitted))) throw invalidHistory();
   const confirmed = isRecord(value.confirmed) ? Object.fromEntries(Object.entries(value.confirmed).map(([id, event]) => [id, parseEvent(event)])) : {};
-  const submitted = isRecord(value.submitted) ? Object.fromEntries(Object.entries(value.submitted).map(([id, proposal]) => [id, parseProposal(proposal)])) : {};
+  const submitted = isRecord(value.submitted) ? Object.fromEntries(Object.entries(value.submitted).map(([id, proposal]) => [id, {
+    ...parseProposal(proposal),
+    ...(isRecord(proposal) && proposal.allowConflict === true ? { allowConflict: true as const } : {}),
+  }])) : {};
   return { ...entry, messages: value.messages, confirmed, submitted };
 }
 

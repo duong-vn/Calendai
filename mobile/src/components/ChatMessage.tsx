@@ -3,7 +3,7 @@ import { Alert, View } from 'react-native';
 import type { Message } from 'ai';
 import Markdown from '@ronradtke/react-native-markdown-display';
 import { Sparkles, UserRound } from 'lucide-react-native';
-import { isRecord, parseEvent, parseProposal, type CalendarEvent, type MeetingProposal } from '../types';
+import { isRecord, parseEvent, parseProposal, type CalendarEvent, type MeetingProposal, type SubmittedMeetingDraft } from '../types';
 import { Copy, useTheme } from '../theme';
 import { openLink } from '../services/links';
 import { AgendaCard } from './AgendaCard';
@@ -14,13 +14,13 @@ const markdownRules = { image: () => null };
 export const ChatMessage = memo(function ChatMessage({ message, confirmed, submitted, disabled, streaming = false, reminderMinutes, meetChoices, onMeetChange, onSubmit, onCreated, onEdit }: {
   message: Message;
   confirmed: Record<string, CalendarEvent>;
-  submitted: Record<string, MeetingProposal>;
+  submitted: Record<string, SubmittedMeetingDraft>;
   disabled: boolean;
   streaming?: boolean;
   reminderMinutes?: number[];
   meetChoices?: Record<string, boolean>;
   onMeetChange?: (id: string, value: boolean) => void;
-  onSubmit: (proposal: MeetingProposal) => Promise<(() => Promise<boolean>) | void>;
+  onSubmit: (proposal: SubmittedMeetingDraft) => Promise<(() => Promise<boolean>) | void>;
   onCreated: (id: string, event: CalendarEvent) => Promise<void>;
   onEdit: (proposal: MeetingProposal) => void;
 }) {

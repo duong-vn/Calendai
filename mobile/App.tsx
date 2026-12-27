@@ -13,7 +13,7 @@ import { API_ORIGIN, formatChatErrorMessage, nativeFetch } from './src/services/
 import { mobileApi } from './src/services/api';
 import { loadHistory, loadConversation, newConversation, saveConversation, deleteConversation as deleteHistoryConversation, type HistoryEntry } from './src/services/history';
 import { openLink } from './src/services/links';
-import type { CalendarEvent, ChatSession, MeetingProposal, UserProfile } from './src/types';
+import type { CalendarEvent, ChatSession, MeetingProposal, SubmittedMeetingDraft, UserProfile } from './src/types';
 import { AgendaCard } from './src/components/AgendaCard';
 import { ChatMessage } from './src/components/ChatMessage';
 import { Sheet } from './src/components/Sheet';
@@ -362,7 +362,7 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
       return append({ role: 'user', content });
     }, 'Chưa gửi được tin nhắn. Bạn có thể thử lại.');
   };
-  const onSubmit = useCallback((proposal: MeetingProposal) => enqueueMutation(async () => {
+  const onSubmit = useCallback((proposal: SubmittedMeetingDraft) => enqueueMutation(async () => {
     const firstAttempt = !submittedRef.current[proposal.proposalId];
     const attemptId = ++submitAttemptSeq.current;
     const nextSubmitted = { ...submittedRef.current, [proposal.proposalId]: proposal };

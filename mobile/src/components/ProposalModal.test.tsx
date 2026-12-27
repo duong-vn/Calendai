@@ -50,9 +50,53 @@ it('shows conflicts and never retries with an override without explicit choice',
   expect(mobileApi.confirm).toHaveBeenCalledTimes(1);
   act(() => tree.root.findAllByType(Action).find(action => action.props.label === 'Vẫn tạo lịch mới, giữ lịch cũ')!.props.onPress());
   await flush();
-  expect(mobileApi.confirm).toHaveBeenLastCalledWith({ ...draft, reminderMinutes: [60, 10] }, expect.anything(), true);
+  expect(mobileApi.confirm).toHaveBeenLastCalledWith({ ...draft, reminderMinutes: [60, 10], allowConflict: true }, expect.anything(), true);
   expect(onCreated).toHaveBeenCalledWith(draft.proposalId, event);
   act(() => tree.unmount());
+});
+
+it.each([
+  { label: 'HTTP 500', failure: new ApiError('Lỗi máy chủ', 500), reopen: false },
+  { label: 'network failure and reopening', failure: new Error('Mất mạng'), reopen: true },
+])('retries an uncertain conflict override after $label without offering edits to old events', async ({ failure, reopen }) => {
+  const conflict = { id: 'old', summary: 'Lịch cũ', start: draft.startDateTime, end: draft.endDateTime, etag: 'v1', timeZone: draft.timeZone, isAllDay: false };
+  const confirm = jest.mocked(mobileApi.confirm).mockReset()
+    .mockRejectedValueOnce(new CalendarConflictError([conflict]))
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValueOnce(event);
+  const props = { proposal: draft, disabled: false, onSubmit: jest.fn().mockResolvedValue(undefined), onCreated: jest.fn(), onEdit: jest.fn() };
+  let tree!: ReactTestRenderer;
+  const actions = () => tree.root.findAllByType(Action);
+  const action = (label: string) => actions().find(node => node.props.label === label)!;
+
+  act(() => { tree = create(<ProposalCard {...props} />); });
+  try {
+    act(() => action('Xác nhận tạo lịch').props.onPress());
+    await flush();
+    act(() => action('Vẫn tạo lịch mới, giữ lịch cũ').props.onPress());
+    await flush();
+
+    expect(tree.root.findAllByType(Copy).some(node => String(node.props.children).includes('Lịch mới chưa được tạo'))).toBe(false);
+    expect(actions().map(node => node.props.label)).not.toContain('Hủy lịch cũ');
+    expect(actions().map(node => node.props.label)).not.toContain('Đổi giờ lịch cũ');
+    expect(action('Thử xác nhận lại').props.disabled).toBe(false);
+    expect(props.onCreated).not.toHaveBeenCalled();
+
+    const submitted = props.onSubmit.mock.calls[1][0];
+    if (reopen) {
+      act(() => tree.unmount());
+      act(() => { tree = create(<ProposalCard {...props} submitted={submitted} reminderMinutes={[120]} />); });
+    }
+    act(() => action('Thử xác nhận lại').props.onPress());
+    await flush();
+
+    expect(submitted).toEqual({ ...draft, reminderMinutes: [60, 10], allowConflict: true });
+    expect(confirm).toHaveBeenNthCalledWith(2, submitted, expect.anything(), true);
+    expect(confirm).toHaveBeenNthCalledWith(3, submitted, expect.anything(), true);
+    expect(props.onCreated).toHaveBeenCalledWith(draft.proposalId, event);
+  } finally {
+    act(() => tree.unmount());
+  }
 });
 
 it('restores the parent-held Meet choice after a virtualized row remounts', () => {
@@ -265,7 +309,7 @@ it.each([
 
     act(() => tree!.root.findAllByType(Action).find(action => action.props.label === 'Vẫn tạo lịch mới, giữ lịch cũ')!.props.onPress());
     await flush();
-    expect(mobileApi.confirm).toHaveBeenLastCalledWith({ ...draft, reminderMinutes: [30, 5] }, expect.anything(), true);
+    expect(mobileApi.confirm).toHaveBeenLastCalledWith({ ...draft, reminderMinutes: [30, 5], allowConflict: true }, expect.anything(), true);
     expect(onCreated).toHaveBeenCalledWith(draft.proposalId, event);
   } finally {
     if (tree) act(() => tree!.unmount());
