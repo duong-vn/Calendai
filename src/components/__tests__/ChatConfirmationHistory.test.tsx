@@ -115,6 +115,39 @@ describe('Confirmation payload recovery', () => {
     expect(fetchMock.mock.calls[2][1].body).toBe(fetchMock.mock.calls[1][1].body);
   });
 
+  it('restores the earlier frozen draft after a definite override rejection and reload', async () => {
+    const original = seedProposal();
+    localStorage.setItem('calendai_reminder_minutes', '[30,5]');
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error('Mất kết nối'))
+      .mockResolvedValueOnce(calendarConflict())
+      .mockResolvedValueOnce(Response.json({ success: false, code: 'google_calendar_permission_required', error: 'Chưa đủ quyền.' }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ success: true, event }));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = <ChatInterface isAuthenticated historyScope="user_A" activeSessionId={original.id} />;
+    const view = render(chat);
+    fireEvent.click(await screen.findByRole('button', { name: /Google Meet/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    await screen.findByText(/giữ nguyên bản thảo/);
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Vẫn tạo lịch mới, giữ lịch cũ' }));
+    await screen.findByText('Chưa đủ quyền.');
+
+    const originalBody = fetchMock.mock.calls[0][1].body;
+    expect(JSON.parse(originalBody)).toMatchObject({ proposalId: proposal.proposalId, createMeet: true, reminderMinutes: [30, 5], allowConflict: false });
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toMatchObject({ allowConflict: true });
+    expect(loadAllSessions('user_A')[0].confirmationPayloads?.[proposal.proposalId]).toEqual(JSON.parse(originalBody));
+
+    view.unmount();
+    localStorage.setItem('calendai_reminder_minutes', '[15]');
+    render(chat);
+    expect(await screen.findByRole('button', { name: /Google Meet \(Đang bật\)/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Chỉnh sửa' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Xác nhận tạo lịch' }));
+    await screen.findByText('Đã tạo sự kiện thành công!');
+    expect(fetchMock.mock.calls[3][1].body).toBe(originalBody);
+  });
+
   it('keeps the newer unresolved snapshot when a conflict arrives for an older attempt', async () => {
     const original = seedProposal();
     let resolve!: (response: Response) => void;

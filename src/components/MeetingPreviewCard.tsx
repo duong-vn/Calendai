@@ -206,8 +206,9 @@ export function MeetingPreviewCard({
       // Restore the old conflict choices only when this attempt was explicitly rejected.
       if (requestRejected && payload.allowConflict && conflicts.length > 0) setConflicts(conflicts);
       // A rejection settles this request only. Any earlier attempt may still have written.
-      if (!previous && (calendarConflict || requestRejected) && (discardSnapshot?.() ?? true)) {
-        setSnapshot(undefined);
+      const canRollback = !previous || (payload.allowConflict && !previous.allowConflict);
+      if (canRollback && (calendarConflict || requestRejected) && (discardSnapshot?.() ?? true)) {
+        setSnapshot(previous);
       }
       if (calendarConflict) return;
       if (!response.ok || data.success !== true) {

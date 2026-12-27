@@ -160,7 +160,8 @@ export function saveConfirmationPayload(
   const session = sessions.find((item) => item.id === sessionId);
   if (!session) throw new Error('Không tìm thấy cuộc trò chuyện. Vui lòng tải lại trước khi xác nhận.');
   const { proposalId } = payload;
-  const firstAttempt = !session.confirmationPayloads?.[proposalId];
+  const previousPayload = session.confirmationPayloads?.[proposalId];
+  const canRollback = !previousPayload || (payload.allowConflict && !previousPayload.allowConflict);
   const attemptId = crypto.getRandomValues(new Uint32Array(4)).join('-');
   session.confirmationPayloads = { ...session.confirmationPayloads, [proposalId]: payload };
   session.confirmationAttempts = { ...session.confirmationAttempts, [proposalId]: attemptId };
@@ -170,12 +171,13 @@ export function saveConfirmationPayload(
   notifySessionConfirmationChanged(sessionId, scope);
 
   return () => {
-    if (!firstAttempt) return false;
+    if (!canRollback) return false;
     const latest = loadAllSessions(scope);
     const current = latest.find((item) => item.id === sessionId);
-    // A late rejection must not clear a more recent attempt's recovery payload.
+    // A late rejection must not overwrite a more recent attempt's recovery payload.
     if (!current?.confirmationPayloads || current.confirmationAttempts?.[proposalId] !== attemptId) return false;
-    delete current.confirmationPayloads[proposalId];
+    if (previousPayload) current.confirmationPayloads[proposalId] = previousPayload;
+    else delete current.confirmationPayloads[proposalId];
     delete current.confirmationAttempts[proposalId];
     localStorage.setItem(key, JSON.stringify(latest));
     notifySessionConfirmationChanged(sessionId, scope);
