@@ -337,10 +337,11 @@ export default function Home() {
       </div>}
 
       {/* Upcoming Events Modal Drawer */}
-      <UpcomingEventsModal
-        isOpen={isUpcomingOpen}
+      {isUpcomingOpen && historyScope !== null && <UpcomingEventsModal
+        key={historyScope}
+        isOpen
         onClose={() => setIsUpcomingOpen(false)}
-      />
+      />}
 
       {/* Multi-Session History Modal Drawer (fallback / direct open) */}
       <ChatHistoryModal
