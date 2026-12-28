@@ -18,8 +18,12 @@ interface UpcomingEventsModalProps {
 }
 
 export function UpcomingEventsModal({ isOpen, onClose }: UpcomingEventsModalProps) {
+  return isOpen ? <UpcomingEventsDialog onClose={onClose} /> : null;
+}
+
+function UpcomingEventsDialog({ onClose }: Pick<UpcomingEventsModalProps, 'onClose'>) {
   const [events, setEvents] = useState<UpcomingEventItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<'upcoming' | 'week'>('upcoming');
   const dialog = useRef<HTMLDialogElement>(null);
@@ -30,6 +34,7 @@ export function UpcomingEventsModal({ isOpen, onClose }: UpcomingEventsModalProp
     upcomingRequest.current?.abort();
     const abort = new AbortController();
     upcomingRequest.current = abort;
+    setEvents([]);
     setLoading(true);
     setError(null);
     const message = 'Không thể tải lịch trình. Vui lòng thử lại.';
@@ -50,20 +55,18 @@ export function UpcomingEventsModal({ isOpen, onClose }: UpcomingEventsModalProp
   };
 
   useEffect(() => {
-    if (isOpen && view === 'upcoming') {
+    if (view === 'upcoming') {
       void fetchEvents();
       return () => upcomingRequest.current?.abort();
     }
-  }, [isOpen, view]);
+  }, [view]);
 
   useEffect(() => {
     const modal = dialog.current;
-    if (!isOpen || !modal) return;
+    if (!modal) return;
     modal.showModal();
     return () => modal.close();
-  }, [isOpen]);
-
-  if (!isOpen) return null;
+  }, []);
 
   return (
     <dialog ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}
@@ -109,7 +112,11 @@ export function UpcomingEventsModal({ isOpen, onClose }: UpcomingEventsModalProp
         </div>
         <div role="group" aria-label="Chế độ xem lịch" className="flex shrink-0 gap-2 border-b border-[#2d2015]/15 px-4 py-2 sm:px-6 dark:border-[#453427]">
           {(['upcoming', 'week'] as const).map(mode => (
-            <button key={mode} type="button" aria-pressed={view === mode} onClick={() => setView(mode)}
+            <button key={mode} type="button" aria-pressed={view === mode} onClick={() => {
+              if (view === mode) return;
+              if (mode === 'upcoming') setLoading(true);
+              setView(mode);
+            }}
               className="min-h-9 rounded-lg px-3 text-sm font-semibold text-[#2b1f17] hover:bg-[#ede4d5] aria-pressed:bg-[#ede4d5] dark:text-[#f5ebd9] dark:hover:bg-[#34281f] dark:aria-pressed:bg-[#34281f]">
               {mode === 'week' ? 'Lịch tuần' : 'Sắp tới'}
             </button>

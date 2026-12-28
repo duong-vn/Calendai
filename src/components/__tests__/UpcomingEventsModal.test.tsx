@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Profiler } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UpcomingEventCard } from '@/components/UpcomingEventCard';
 import { UpcomingEventsModal } from '@/components/UpcomingEventsModal';
@@ -76,6 +77,76 @@ describe('UpcomingEventCard external link validation', () => {
     expect(screen.getByText('09:45 Thứ 3, 24/11')).toBeInTheDocument();
     expect(screen.getByText('Gửi qua email')).toBeInTheDocument();
     expect(screen.queryByText(/Kết thúc ·/)).not.toBeInTheDocument();
+  });
+});
+
+describe('UpcomingEventsModal lifecycle', () => {
+  const event: UpcomingEventItem = {
+    id: 'account-a', summary: 'Họp riêng tài khoản A',
+    start: '2026-11-24T09:00:00+07:00', end: '2026-11-24T10:00:00+07:00',
+    isAllDay: false, htmlLink: '',
+  };
+
+  it.each(['reopening', 'returning from the weekly tab'])(
+    'never commits the previous events while %s awaits a fresh response', async (transition) => {
+      let resolveUpcoming!: (response: Response) => void;
+      const fetchUpcoming = vi.fn()
+        .mockResolvedValueOnce(Response.json({ success: true, events: [event] }))
+        .mockImplementationOnce(() => new Promise<Response>((resolve) => { resolveUpcoming = resolve; }));
+      vi.stubGlobal('fetch', vi.fn((url: string) => url.includes('?week=')
+        ? Promise.resolve(Response.json({ success: true, events: [] }))
+        : fetchUpcoming()));
+      const eventInCommit: boolean[] = [];
+      const onClose = () => {};
+      const modal = (isOpen: boolean) => (
+        <Profiler id="upcoming" onRender={() => eventInCommit.push(screen.queryByText(event.summary) !== null)}>
+          <UpcomingEventsModal isOpen={isOpen} onClose={onClose} />
+        </Profiler>
+      );
+      const { rerender } = render(modal(true));
+      expect(await screen.findByText(event.summary)).toBeInTheDocument();
+      expect(eventInCommit).toContain(true);
+
+      if (transition === 'reopening') {
+        rerender(modal(false));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Lịch tuần' }));
+        await screen.findByText('Tuần này không có sự kiện.');
+      }
+      expect(screen.queryByText(event.summary)).not.toBeInTheDocument();
+      eventInCommit.length = 0;
+
+      if (transition === 'reopening') {
+        rerender(modal(true));
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Sắp tới' }));
+      }
+      expect(screen.getByText('Đang quay bánh răng tải lịch...')).toBeInTheDocument();
+      resolveUpcoming(Response.json({ success: false, error: 'Cần đăng nhập lại.' }, { status: 401 }));
+      expect(await screen.findByText('Cần đăng nhập lại.')).toBeInTheDocument();
+      expect(eventInCommit).not.toContain(true);
+      expect(screen.queryByText(event.summary)).not.toBeInTheDocument();
+    }
+  );
+
+  it('aborts a pending weekly request on Escape and reopens on the upcoming tab', () => {
+    const fetchMock = vi.fn((_url: string, _options: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn(() => rerender(<UpcomingEventsModal isOpen={false} onClose={onClose} />));
+    const { rerender } = render(<UpcomingEventsModal isOpen onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Lịch tuần' }));
+    const weeklySignal = fetchMock.mock.lastCall?.[1].signal;
+    expect(weeklySignal?.aborted).toBe(false);
+
+    const dialog = screen.getByRole('dialog');
+    fireEvent(dialog, new Event('cancel', { cancelable: true }));
+    expect(dialog).not.toHaveAttribute('open');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(weeklySignal?.aborted).toBe(true);
+
+    rerender(<UpcomingEventsModal isOpen onClose={onClose} />);
+    expect(screen.getByRole('button', { name: 'Sắp tới' })).toHaveAttribute('aria-pressed', 'true');
+    expect(fetchMock.mock.lastCall?.[0]).toBe('/api/calendar/upcoming');
   });
 });
 
