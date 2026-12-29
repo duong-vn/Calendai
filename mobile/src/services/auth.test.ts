@@ -4,7 +4,27 @@ import type { MobileSession } from '../types';
 
 jest.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device-only' }));
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
-jest.mock('@react-native-google-signin/google-signin', () => ({ GoogleSignin: {}, isErrorWithCode: () => false, statusCodes: {} }));
+jest.mock('@react-native-google-signin/google-signin', () => ({ GoogleSignin: { configure: jest.fn() }, isErrorWithCode: () => false, statusCodes: {} }));
+
+it('requests only event access when configuring Google Sign-In', () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: 'test-web.apps.googleusercontent.com',
+    EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID: 'test-ios.apps.googleusercontent.com',
+  });
+  try {
+    jest.isolateModules(() => {
+      const { configureGoogle } = jest.requireActual<typeof import('./auth')>('./auth');
+      const { GoogleSignin } = jest.requireMock<typeof import('@react-native-google-signin/google-signin')>('@react-native-google-signin/google-signin');
+      configureGoogle();
+      expect(GoogleSignin.configure).toHaveBeenCalledWith(expect.objectContaining({
+        scopes: ['https://www.googleapis.com/auth/calendar.events'],
+      }));
+    });
+  } finally {
+    env.restore();
+  }
+});
 
 const NOW = 1_800_000_000_000;
 const session = (overrides: Partial<MobileSession> = {}): MobileSession => ({

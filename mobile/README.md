@@ -17,7 +17,7 @@ Thiết lập bằng dashboard EAS Environment Variables hoặc môi trường s
 ### Google Cloud / Android SHA-1
 
 1. Bật Google Calendar API trong Google Cloud project chứa OAuth clients của backend.
-2. Cấu hình consent screen, thông tin privacy/terms và test users nếu ứng dụng đang ở chế độ Testing. Cho phép `calendar.events` và `calendar.readonly` cùng quyền profile/email.
+2. Cấu hình consent screen, thông tin privacy/terms và test users nếu ứng dụng đang ở chế độ Testing. Chỉ cho phép scope Calendar `calendar.events`, cùng quyền profile/email.
 3. Tạo Web client và đặt **cùng Web client ID** cho backend và `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`.
 4. Tạo OAuth Android client với package **`com.calendai.mobile`** và SHA-1 của chứng chỉ ký **đúng bản build**. Debug keystore, EAS APK/internal, và Play App Signing có thể có SHA-1 khác nhau; đăng ký từng chứng chỉ cần dùng. Lấy SHA-1 từ cấu hình ký EAS/Google Play Console hoặc keystore do bạn quản lý; không gửi keystore/password qua chat hay ghi vào repo.
 5. Nếu iOS: tạo client cho bundle **`com.calendai.mobile`**, đặt `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` rồi build lại để plugin thêm scheme.
