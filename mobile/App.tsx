@@ -125,13 +125,16 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
     try {
       const conversation = await loadConversation(user?.id || null, id);
       if (!alive.current || revision !== selection.current || deletedIds.current.has(id) || deletingIdsRef.current.has(id)) return;
-      activeRef.current = conversation; setActive(conversation);
+      activeRef.current = conversation;
     } catch {
       if (alive.current && revision === selection.current && !deletedIds.current.has(id)) {
         setHistoryError('Không đọc được cuộc trò chuyện. Dữ liệu cũ được giữ nguyên; hãy thử đọc lại.');
       }
     } finally {
-      if (alive.current && revision === selection.current) setLoaded(true);
+      if (alive.current && revision === selection.current) {
+        setActive(activeRef.current);
+        setLoaded(true);
+      }
     }
   };
   const commit = useCallback(async (next: ChatSession) => {
@@ -140,6 +143,8 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
     try { await saveConversation(user?.id || null, next); }
     catch (failure) { if (alive.current) setError('Chưa lưu được lịch sử trên thiết bị. Vui lòng thử lại trước khi rời ứng dụng.'); throw failure; }
     if (deletedIds.current.has(next.id) || deletingIdsRef.current.has(next.id)) return;
+    // Keep the remount snapshot current without changing the mounted chat's initial props.
+    if (activeRef.current.id === next.id) activeRef.current = next;
     const entry: HistoryEntry = { id: next.id, title: next.title, updatedAt: next.updatedAt };
     const all = [entry, ...sessionsRef.current.filter(item => item.id !== next.id && !deletedIds.current.has(item.id))].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
     sessionsRef.current = all;
