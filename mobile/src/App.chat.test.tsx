@@ -107,6 +107,7 @@ import { Action, IconButton } from './theme';
 import { authClient } from './services/auth';
 import { API_ORIGIN } from './services/transport';
 import { loadConversation, newConversation, saveConversation } from './services/history';
+import * as history from './services/history';
 import { ProposalCard } from './components/ProposalModal';
 import { Sheet } from './components/Sheet';
 
@@ -1082,7 +1083,7 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     }
   });
 
-  it('preserves the confirmed conversation when deleting another conversation during its load', async () => {
+  it.each(['saved before switching', 'queued behind the canceled read'])('preserves the confirmed conversation when its confirmation is %s', async (timing) => {
     const user = { id: 'snapshot-user', email: 'snapshot@example.com' };
     const proposal = {
       proposalId: 'proposal-snapshot', summary: 'Họp giữ lại', startDateTime: '2026-12-10T09:00:00+07:00',
@@ -1111,6 +1112,17 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     await authClient.exchange('code-snapshot');
 
     const read = jest.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let finishConfirmSave!: () => void;
+    const pendingConfirmSave = new Promise<void>(resolve => { finishConfirmSave = resolve; });
+    let queuedConfirmedSave = false;
+    const saveActual = history.saveConversation;
+    const save = jest.spyOn(history, 'saveConversation').mockImplementation(async (userId, session) => {
+      if (timing === 'queued behind the canceled read' && session.confirmed[proposal.proposalId] && !queuedConfirmedSave) {
+        queuedConfirmedSave = true;
+        await pendingConfirmSave;
+      }
+      return saveActual(userId, session);
+    });
     let finishLoad!: () => void;
     const pendingLoad = new Promise<void>(resolve => { finishLoad = resolve; });
     let loadingB = false;
@@ -1131,12 +1143,19 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
     try {
       await act(async () => { tree = create(<App />); });
       await waitFor(() => expect(tree.root.findAllByType(ProposalCard)).toHaveLength(1));
-      await act(async () => tree.root.findAllByType(Action).find(node => node.props.label === 'Xác nhận tạo lịch')!.props.onPress());
-      expect(await loadConversation(user.id, 'chat-a')).toMatchObject(expected);
+      const confirm = tree.root.findAllByType(Action).find(node => node.props.label === 'Xác nhận tạo lịch')!;
+      await act(async () => confirm.props.onPress());
+      if (timing === 'queued behind the canceled read') {
+        expect(queuedConfirmedSave).toBe(true);
+        expect(await loadConversation(user.id, 'chat-a')).toMatchObject({ confirmed: {} });
+      } else {
+        expect(await loadConversation(user.id, 'chat-a')).toMatchObject(expected);
+      }
 
       act(() => icon('Mở lịch sử trò chuyện')!.props.onPress());
       await act(async () => tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === 'Mở Lịch B')!.props.onPress());
       expect(loadingB).toBe(true);
+      await act(async () => finishConfirmSave());
       act(() => icon('Mở lịch sử trò chuyện')!.props.onPress());
       act(() => icon('Xóa Lịch B')!.props.onPress());
       expect(icon('Xóa Lịch B')?.props.disabled).toBe(true);
@@ -1150,7 +1169,9 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       expect(tree.root.findAllByType(ProposalCard)[0]?.props.submitted).toMatchObject(expected.submitted[proposal.proposalId]);
     } finally {
       finishLoad();
+      finishConfirmSave();
       if (tree) act(() => tree.unmount());
+      save.mockRestore();
       jest.mocked(AsyncStorage.getItem).mockImplementation(read);
       alert.mockRestore();
       await flush(4);

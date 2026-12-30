@@ -104,6 +104,13 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
   const deletingIdsRef = useRef(new Set<string>());
   const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const activeRef = useRef(active);
+  const pendingExit = useRef<{ id: string; saved: Promise<void> } | null>(null);
+  const trackExit = useCallback((id: string, saved: Promise<void>) => {
+    if (activeRef.current.id !== id) return;
+    const exit = { id, saved };
+    pendingExit.current = exit;
+    void saved.then(() => { if (pendingExit.current === exit) pendingExit.current = null; });
+  }, []);
   const calendarAbort = useRef<AbortController | null>(null);
   const selection = useRef(0);
   const updateActive = (next: ChatSession) => { ++selection.current; activeRef.current = next; setActive(next); setHistoryError(''); setLoaded(true); };
@@ -131,6 +138,9 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
         setHistoryError('Không đọc được cuộc trò chuyện. Dữ liệu cũ được giữ nguyên; hãy thử đọc lại.');
       }
     } finally {
+      // A canceled read can finish before the previous chat's queued save.
+      const exit = pendingExit.current;
+      if (exit && exit.id === activeRef.current.id && alive.current && revision === selection.current) await exit.saved;
       if (alive.current && revision === selection.current) {
         setActive(activeRef.current);
         setLoaded(true);
@@ -239,7 +249,7 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
     <View style={{ flex: 1, flexDirection: 'row' }}>
       {wide && <ScrollView style={{ width: 290, flexGrow: 0, borderRightWidth: 2, borderColor: colors.border, backgroundColor: colors.surface }} contentContainerStyle={{ padding: 16 }}>{history}</ScrollView>}
       <View style={{ flex: 1 }}>
-        {!loaded ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.accent} /><Copy>Đang đọc lịch sử…</Copy></View> : historyError ? <Panel style={{ margin: 20, gap: 12 }}><Copy accessibilityRole="alert" style={{ color: colors.danger }}>{historyError}</Copy><Action label="Thử đọc lại lịch sử" onPress={() => { void restoreHistory(); }} /></Panel> : <Conversation key={active.id} initial={active} user={user} onChange={commit} login={login} blocked={page !== null} reminderMinutes={reminderMinutes} />}
+        {!loaded ? <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={colors.accent} /><Copy>Đang đọc lịch sử…</Copy></View> : historyError ? <Panel style={{ margin: 20, gap: 12 }}><Copy accessibilityRole="alert" style={{ color: colors.danger }}>{historyError}</Copy><Action label="Thử đọc lại lịch sử" onPress={() => { void restoreHistory(); }} /></Panel> : <Conversation key={active.id} initial={active} user={user} onChange={commit} onExit={trackExit} login={login} blocked={page !== null} reminderMinutes={reminderMinutes} />}
       </View>
     </View>
     <Sheet title="Cuộc trò chuyện" visible={page === 'history'} onClose={() => setPage(null)}>
@@ -276,8 +286,9 @@ function Workspace({ user, error: authError, clearError, login, logout, loggingI
   </KeyboardAvoidingView>;
 }
 
-function Conversation({ initial, user, onChange, login, blocked, reminderMinutes }: {
-  initial: ChatSession; user: UserProfile | null; onChange: (value: ChatSession) => Promise<void>; login: () => void; blocked: boolean; reminderMinutes: number[];
+function Conversation({ initial, user, onChange, onExit, login, blocked, reminderMinutes }: {
+  initial: ChatSession; user: UserProfile | null; onChange: (value: ChatSession) => Promise<void>; onExit: (id: string, saved: Promise<void>) => void;
+  login: () => void; blocked: boolean; reminderMinutes: number[];
 }) {
   const { colors } = useTheme();
   const [confirmed, setConfirmed] = useState(initial.confirmed);
@@ -342,9 +353,9 @@ function Conversation({ initial, user, onChange, login, blocked, reminderMinutes
       mounted.current = false;
       stop();
       subscription.remove();
-      void persist().catch(() => undefined);
+      onExit(initial.id, persist().catch(() => undefined));
     };
-  }, [stop, persist]);
+  }, [stop, persist, initial.id, onExit]);
   useEffect(() => { if (blocked) stop(); }, [blocked, stop]);
   const requestChat = async (request: () => Promise<unknown>, fallback: string) => {
     if (isLoading || sendGuard.current) return;
