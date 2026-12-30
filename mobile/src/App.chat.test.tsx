@@ -3,7 +3,7 @@ import { TextEncoder, TextDecoder } from 'util';
 import { ReadableStream } from 'stream/web';
 import structuredClonePolyfill from '@ungap/structured-clone';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { Switch, Text, TextInput } from 'react-native';
+import { Alert, Switch, Text, TextInput, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch as expoFetch } from 'expo/fetch';
 import { formatDataStreamPart } from '@ai-sdk/ui-utils';
@@ -107,6 +107,7 @@ import { Action, IconButton } from './theme';
 import { authClient } from './services/auth';
 import { API_ORIGIN } from './services/transport';
 import { loadConversation, newConversation, saveConversation } from './services/history';
+import * as history from './services/history';
 import { ProposalCard } from './components/ProposalModal';
 import { Sheet } from './components/Sheet';
 
@@ -1078,6 +1079,101 @@ describe('Mobile chat transport across guest and authenticated sessions', () => 
       expect(await readDraft()).toEqual(original);
     } finally {
       act(() => tree.unmount());
+      await flush(4);
+    }
+  });
+
+  it.each(['saved before switching', 'queued behind the canceled read'])('preserves the confirmed conversation when its confirmation is %s', async (timing) => {
+    const user = { id: 'snapshot-user', email: 'snapshot@example.com' };
+    const proposal = {
+      proposalId: 'proposal-snapshot', summary: 'Họp giữ lại', startDateTime: '2026-12-10T09:00:00+07:00',
+      endDateTime: '2026-12-10T10:00:00+07:00', timeZone: 'Asia/Ho_Chi_Minh', attendees: [], createMeet: false,
+    };
+    const event = { id: 'created-event', summary: proposal.summary, start: proposal.startDateTime, end: proposal.endDateTime };
+    const messages = [
+      { id: 'request-a', role: 'user' as const, content: 'Lịch A' },
+      { id: 'proposal-a', role: 'assistant' as const, content: '', toolInvocations: [{
+        toolCallId: 'call-snapshot', toolName: 'proposeMeeting', args: proposal, result: proposal, state: 'result' as const,
+      }] },
+    ];
+    await saveConversation(user.id, { ...newConversation(), id: 'chat-a', title: 'Lịch A', messages });
+    await saveConversation(user.id, {
+      ...newConversation(), id: 'chat-b', title: 'Lịch B', updatedAt: Date.now() - 1000,
+      messages: [{ id: 'request-b', role: 'user', content: 'Lịch B' }],
+    });
+    jest.mocked(expoFetch).mockImplementation(async (url) => {
+      if (url === `${API_ORIGIN}/api/auth/mobile/exchange`) {
+        return jsonResponse({ session: 'jwe-test-mobile-snapshot', user, expiresAt: Date.now() + 86_400_000, accessTokenExpiresAt: Date.now() + 3_600_000 });
+      }
+      if (url === `${API_ORIGIN}/api/auth/google/status`) return jsonResponse({ authenticated: true, isConfigured: true, user });
+      if (url === `${API_ORIGIN}/api/calendar/confirm`) return jsonResponse({ success: true, event });
+      throw new Error(`Unexpected request to ${url}`);
+    });
+    await authClient.exchange('code-snapshot');
+
+    const read = jest.mocked(AsyncStorage.getItem).getMockImplementation()!;
+    let finishConfirmSave!: () => void;
+    const pendingConfirmSave = new Promise<void>(resolve => { finishConfirmSave = resolve; });
+    let queuedConfirmedSave = false;
+    const saveActual = history.saveConversation;
+    const save = jest.spyOn(history, 'saveConversation').mockImplementation(async (userId, session) => {
+      if (timing === 'queued behind the canceled read' && session.confirmed[proposal.proposalId] && !queuedConfirmedSave) {
+        queuedConfirmedSave = true;
+        await pendingConfirmSave;
+      }
+      return saveActual(userId, session);
+    });
+    let finishLoad!: () => void;
+    const pendingLoad = new Promise<void>(resolve => { finishLoad = resolve; });
+    let loadingB = false;
+    jest.mocked(AsyncStorage.getItem).mockImplementation(async key => {
+      if (key.endsWith(':session:chat-b')) {
+        loadingB = true;
+        await pendingLoad;
+      }
+      return read(key);
+    });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, buttons) => {
+      buttons?.find(button => button.text === 'Xóa')?.onPress?.();
+    });
+
+    let tree!: ReactTestRenderer;
+    const icon = (label: string) => tree.root.findAllByType(IconButton).find(node => node.props.label === label);
+    const expected = { messages, confirmed: { [proposal.proposalId]: event }, submitted: { [proposal.proposalId]: { ...proposal, reminderMinutes: [60, 10] } } };
+    try {
+      await act(async () => { tree = create(<App />); });
+      await waitFor(() => expect(tree.root.findAllByType(ProposalCard)).toHaveLength(1));
+      const confirm = tree.root.findAllByType(Action).find(node => node.props.label === 'Xác nhận tạo lịch')!;
+      await act(async () => confirm.props.onPress());
+      if (timing === 'queued behind the canceled read') {
+        expect(queuedConfirmedSave).toBe(true);
+        expect(await loadConversation(user.id, 'chat-a')).toMatchObject({ confirmed: {} });
+      } else {
+        expect(await loadConversation(user.id, 'chat-a')).toMatchObject(expected);
+      }
+
+      act(() => icon('Mở lịch sử trò chuyện')!.props.onPress());
+      await act(async () => tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === 'Mở Lịch B')!.props.onPress());
+      expect(loadingB).toBe(true);
+      await act(async () => finishConfirmSave());
+      act(() => icon('Mở lịch sử trò chuyện')!.props.onPress());
+      act(() => icon('Xóa Lịch B')!.props.onPress());
+      expect(icon('Xóa Lịch B')?.props.disabled).toBe(true);
+      act(() => tree.root.findAllByType(Sheet).find(node => node.props.title === 'Cuộc trò chuyện')!.props.onClose());
+      await act(async () => finishLoad());
+
+      // Let the resumed conversation's autosave run before checking persisted data.
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
+      expect(await loadConversation(user.id, 'chat-a')).toMatchObject(expected);
+      expect(collectText(tree)).toContain('Đã tạo trên Google Calendar');
+      expect(tree.root.findAllByType(ProposalCard)[0]?.props.submitted).toMatchObject(expected.submitted[proposal.proposalId]);
+    } finally {
+      finishLoad();
+      finishConfirmSave();
+      if (tree) act(() => tree.unmount());
+      save.mockRestore();
+      jest.mocked(AsyncStorage.getItem).mockImplementation(read);
+      alert.mockRestore();
       await flush(4);
     }
   });
