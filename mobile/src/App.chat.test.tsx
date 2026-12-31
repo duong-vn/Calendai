@@ -342,6 +342,41 @@ describe('Mobile chat request limits', () => {
     expect(collectText(tree)).toContain('Đã nhận tin nhắn ngắn hơn.');
     expect(await savedContents()).toEqual([...previous, valid, 'Đã nhận tin nhắn ngắn hơn.']);
   });
+
+  it.each(['HTTP 503', 'network failure'])('does not restore an unaccepted turn after switching chats following %s', async (failure) => {
+    await saveConversation(null, {
+      ...newConversation(), title: 'Tin nhắn cuộc trò chuyện B', updatedAt: Date.now() - 1000,
+      messages: [{ id: 'message-b', role: 'user', content: 'Tin nhắn cuộc trò chuyện B' }],
+    });
+    const conversation = await openConversation(2);
+    const rejected = 'Tin nhắn chưa được máy chủ chấp nhận';
+    const fetch = jest.mocked(expoFetch);
+    if (failure === 'HTTP 503') fetch.mockResolvedValueOnce(jsonResponse({ error: 'Dịch vụ tạm thời gián đoạn' }, 503));
+    else fetch.mockRejectedValueOnce(new Error('Failed to fetch'));
+    const retry = () => tree.root.findAllByType(Action).find(node => node.props.label === 'Thử lại phản hồi');
+    const savedContents = async () => (await loadConversation(null, conversation.id)).messages.map(message => message.content);
+    const previous = ['Nội dung đã lưu 1', 'Nội dung đã lưu 2'];
+    const openHistoryEntry = async (title: string) => {
+      act(() => tree.root.findAllByType(IconButton).find(node => node.props.label === 'Mở lịch sử trò chuyện')!.props.onPress());
+      await act(async () => tree.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === `Mở ${title}`)!.props.onPress());
+    };
+
+    jest.useFakeTimers();
+    await send(rejected);
+    expect(collectText(tree)).toContain(rejected);
+    expect(retry()?.props.disabled).toBe(false);
+
+    await openHistoryEntry('Tin nhắn cuộc trò chuyện B');
+    expect(collectText(tree)).toContain('Tin nhắn cuộc trò chuyện B');
+    expect(await savedContents()).toEqual(previous);
+
+    await openHistoryEntry('Nội dung đã lưu 1');
+    await act(async () => { await jest.advanceTimersByTimeAsync(700); });
+    expect(await savedContents()).toEqual(previous);
+    expect(collectText(tree)).toContain('Nội dung đã lưu 2');
+    expect(collectText(tree)).not.toContain(rejected);
+    expect(retry()).toBeUndefined();
+  });
 });
 
 describe('Mobile chat transport across guest and authenticated sessions', () => {
