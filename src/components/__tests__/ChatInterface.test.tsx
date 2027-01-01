@@ -56,6 +56,30 @@ describe('ChatInterface Component UX & States', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { isComposing: true, keyCode: 13 },
+    { isComposing: false, keyCode: 229 },
+  ])('leaves Enter to the IME for %o and submits on the next Enter', (ime) => {
+    const handleSubmit = vi.fn();
+    mockUseChat.mockReturnValue({
+      messages: [],
+      input: 'Họp sáng mai',
+      handleInputChange: vi.fn(),
+      handleSubmit,
+      isLoading: false,
+      setInput: vi.fn(),
+    });
+
+    render(<ChatInterface isAuthenticated />);
+    const composer = getComposer();
+    expect(fireEvent.keyDown(composer, { key: 'Enter', ...ime })).toBe(true);
+    expect(fireEvent.keyDown(composer, { key: 'Enter', shiftKey: true })).toBe(true);
+    expect(handleSubmit).not.toHaveBeenCalled();
+
+    expect(fireEvent.keyDown(composer, { key: 'Enter', keyCode: 13 })).toBe(false);
+    expect(handleSubmit).toHaveBeenCalledOnce();
+  });
+
   it('renders helpful fallback with retry button when assistant message is empty and error occurs', () => {
     const mockReload = vi.fn();
     mockUseChat.mockReturnValue({
