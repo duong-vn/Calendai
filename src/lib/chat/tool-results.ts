@@ -1,4 +1,5 @@
 import type { MeetingProposalData } from '@/components/MeetingPreviewCard';
+import { normalizeCalendarEventSummary } from '@/lib/calendar/event-summary';
 import type { UpcomingEventItem } from '@/lib/calendar/types';
 
 export type ParsedUpcomingEventsResult =
@@ -105,7 +106,6 @@ function parseUpcomingEventItem(value: unknown): UpcomingEventItem | null {
     typeof value.id !== 'string' ||
     value.id.trim().length === 0 ||
     typeof value.summary !== 'string' ||
-    value.summary.trim().length === 0 ||
     typeof value.start !== 'string' ||
     value.start.trim().length === 0 ||
     !Number.isFinite(Date.parse(value.start))
@@ -141,7 +141,7 @@ function parseUpcomingEventItem(value: unknown): UpcomingEventItem | null {
 
   return {
     id: value.id,
-    summary: value.summary,
+    summary: normalizeCalendarEventSummary(value.summary),
     start: value.start,
     end,
     htmlLink,

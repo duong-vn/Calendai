@@ -7,6 +7,7 @@ import {
   isGoogleCalendarPermissionError,
 } from './calendar-auth';
 import { isEventInTimeRange, VIETNAM_DAY_MS, VIETNAM_TIME_ZONE } from './date-range';
+import { normalizeCalendarEventSummary } from './event-summary';
 import { DEFAULT_REMINDER_MINUTES } from './reminders';
 import type {
   CalendarEventResult,
@@ -233,7 +234,7 @@ export async function createGoogleCalendarEvent(
 
   return {
     id: data.id,
-    summary: data.summary || input.summary,
+    summary: normalizeCalendarEventSummary(data.summary, input.summary),
     description: data.description,
     start: data.start?.dateTime || input.startDateTime,
     end: data.end?.dateTime || input.endDateTime,
@@ -286,7 +287,7 @@ function mapGoogleCalendarEvent(event: GoogleApiEventResponse): UpcomingEventIte
 
   return {
     id: event.id,
-    summary: event.summary || '(Không có tiêu đề)',
+    summary: normalizeCalendarEventSummary(event.summary),
     description: event.description,
     start,
     end,

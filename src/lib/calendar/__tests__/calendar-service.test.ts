@@ -87,6 +87,41 @@ describe('Google Calendar Service Layer', () => {
     expect(result.conferenceStatus).toBe('success');
   });
 
+  it.each([
+    ['   ', 'Họp dự án', 'Họp dự án'],
+    ['   ', '   ', '(Không có tiêu đề)'],
+  ])('normalizes a blank Google event title after creation (%j, %j)', async (summary, inputSummary, expected) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ id: 'new', summary })));
+
+    const event = await createGoogleCalendarEvent('access', {
+      summary: inputSummary,
+      startDateTime: '2026-10-12T09:00:00+07:00',
+      endDateTime: '2026-10-12T10:00:00+07:00',
+    });
+
+    expect(event.summary).toBe(expected);
+  });
+
+  it('normalizes blank Google event titles without dropping neighboring events', async () => {
+    const start = { dateTime: '2026-10-12T09:00:00+07:00' };
+    const end = { dateTime: '2026-10-12T10:00:00+07:00' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      items: [
+        { id: 'named', summary: '  Họp dự án  ', start, end },
+        { id: 'blank', summary: '   ', start, end },
+        { id: 'untitled', start, end },
+      ],
+    })));
+
+    const events = await listGoogleCalendarEvents('access');
+
+    expect(events.map(({ id, summary }) => [id, summary])).toEqual([
+      ['named', 'Họp dự án'],
+      ['blank', '(Không có tiêu đề)'],
+      ['untitled', '(Không có tiêu đề)'],
+    ]);
+  });
+
   it.each([undefined, []])('omits invitation updates when attendees are %j', async (attendees) => {
     const mockFetch = vi.fn().mockResolvedValue({
       ok: true,
