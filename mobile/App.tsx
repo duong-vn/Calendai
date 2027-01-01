@@ -315,8 +315,9 @@ function Conversation({ initial, user, onChange, onExit, login, blocked, reminde
   const sendGuard = useRef(false);
   const beforeRequest = useRef<Message[] | null>(null);
   const [rejectedStatus, setRejectedStatus] = useState<400 | 413 | null>(null);
+  // Use the SDK's per-mount ID so reopening a chat reads saved history, not a failed turn's cache.
   const { messages, setMessages, input, setInput, append, reload, stop, isLoading, error } = useChat({
-    api: `${API_ORIGIN}/api/chat`, id: `${user?.id || 'guest'}:${initial.id}`,
+    api: `${API_ORIGIN}/api/chat`,
     initialMessages: initial.messages, fetch: user ? authClient.fetch : nativeFetch, credentials: 'omit',
     experimental_throttle: 60, maxSteps: 5, streamProtocol: 'data', keepLastMessageOnError: true,
     onResponse: (response): void => {
