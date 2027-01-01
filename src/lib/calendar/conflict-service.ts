@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CalendarPermissionError, CalendarUnauthorizedError, isCalendarPermissionResponse } from './calendar-auth';
 import { EventEtagSchema, EventIdSchema, type CalendarConflict, type ResolveConflictInput } from './conflict-schema';
+import { normalizeCalendarEventSummary } from './event-summary';
 import { OffsetDateTimeSchema } from './proposal-schema';
 
 const EVENTS_URL = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
@@ -124,7 +125,7 @@ function conflictFromEvent(event: GoogleEvent, calendarTimeZone?: string, cache 
   const endMs = Date.parse(end);
   if (isAllDay ? !(endMs > startMs) : !(endMs >= startMs)) throw new CalendarLookupError();
   return {
-    id: event.id, summary: event.summary || '(Không có tiêu đề)', start, end,
+    id: event.id, summary: normalizeCalendarEventSummary(event.summary), start, end,
     etag: event.etag, timeZone: timeZone ?? 'Asia/Ho_Chi_Minh', isAllDay,
   };
 }

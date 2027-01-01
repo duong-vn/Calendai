@@ -33,6 +33,14 @@ describe('Blocking calendar overlap lookup', () => {
     expect(rangesOverlap({ startDateTime, endDateTime }, proposal)).toBe(expected);
   });
 
+  it('normalizes a blank title without hiding the calendar conflict', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(page([{ ...existing, summary: '   ' }])));
+
+    expect(await findCalendarConflicts('access', proposal)).toMatchObject([
+      { id: existing.id, summary: '(Không có tiêu đề)', etag: existing.etag },
+    ]);
+  });
+
   it('ignores valid zero-duration timed events without failing conflict lookup', async () => {
     const zeroAtMid = {
       id: 'zero-mid', etag: '"z1"', summary: 'Mốc nhắc việc', status: 'confirmed',
