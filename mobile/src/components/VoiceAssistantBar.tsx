@@ -60,12 +60,15 @@ export function VoiceAssistantBar({ value, onChange, onSend, isLoading, disabled
       active.current = true;
       ExpoSpeechRecognitionModule.start({ lang: 'vi-VN', interimResults: true, continuous: false });
     } catch (failure) {
-      if (revision === generation.current) { active.current = false; setError(failure instanceof Error ? failure.message : 'Không mở được mic.'); }
-    } finally { if (revision === generation.current) setPending(false); }
+      if (revision !== generation.current) return;
+      active.current = false;
+      setPending(false);
+      setError(failure instanceof Error ? failure.message : 'Không mở được mic.');
+    }
   };
   return <View style={{ paddingHorizontal: 16, paddingTop: 10, paddingBottom: 8, gap: 6, backgroundColor: colors.bg, borderTopWidth: 1, borderColor: colors.border }}>
     {!!error && <Copy accessibilityRole="alert" style={{ color: colors.danger, fontSize: 12 }}>{error}</Copy>}
-    {(listening || pending) && <Copy accessibilityLiveRegion="polite" style={{ color: colors.teal, fontSize: 12 }}>{pending ? 'Đang xin quyền mic…' : 'Đang nghe tiếng Việt… Bấm mic để dừng.'}</Copy>}
+    {(listening || pending) && <Copy accessibilityLiveRegion="polite" style={{ color: colors.teal, fontSize: 12 }}>{pending ? 'Đang khởi động mic…' : 'Đang nghe tiếng Việt… Bấm mic để dừng.'}</Copy>}
     <View style={{ flexDirection: 'row', alignItems: 'flex-end', borderRadius: 20, borderWidth: 2, borderColor: listening ? colors.teal : colors.border, backgroundColor: colors.surface, padding: 6 }}>
       <TextInput accessibilityLabel="Tin nhắn cho Calendai" value={value} onChangeText={onChange} multiline placeholder="Nhắn Calendai đặt lịch…" placeholderTextColor={colors.muted} editable={!disabled && !listening && !pending} maxLength={12000} selectionColor={colors.accent} style={{ flex: 1, minHeight: 46, maxHeight: 144, paddingHorizontal: 10, paddingVertical: 12, color: colors.ink, fontFamily: fonts ? 'Jakarta' : undefined, fontSize: 14, textAlignVertical: 'top' }} />
       <IconButton icon={listening || pending ? MicOff : Mic} label={listening || pending ? 'Dừng nhận diện giọng nói' : 'Nhập bằng giọng nói tiếng Việt'} onPress={() => { void toggle(); }} disabled={disabled || isLoading || !voiceEnabled} />
